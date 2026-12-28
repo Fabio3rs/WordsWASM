@@ -66,6 +66,11 @@ WWDB format, and release/package interfaces. A stable C++ source API may be
 defined separately in a future release. Binary ABI compatibility is not
 currently guaranteed.
 
+The installed C++ package (`find_package(wordswasm)`, `wordswasm.pc`, and the
+`words` module) follows the same rule: its CMake version file accepts only
+requests for the same minor version. The package takes its version from
+`project(WordsWASM VERSION ...)`, which must be updated with the release tag.
+
 ### Native CLI JSON
 
 The stable 1.x native JSON contracts are selected explicitly:

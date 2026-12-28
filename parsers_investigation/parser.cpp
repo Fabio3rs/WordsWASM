@@ -1363,8 +1363,8 @@ void add_witness(SupportWitness &witness, const std::size_t token,
 }
 
 [[nodiscard]] const RelationCandidate *
-find_active_relation(const RelationLattice &relations, const Domains &domains,
-                     const RelationCandidateKind kind,
+find_active_relation(const RelationLattice &relations WORDS_LIFETIMEBOUND,
+                     const Domains &domains, const RelationCandidateKind kind,
                      const std::optional<CandidateRef> governor,
                      const std::optional<CandidateRef> dependent,
                      const std::optional<CandidateRef> fixed_scope_value,
@@ -2434,7 +2434,7 @@ survivor_digest(const std::vector<std::string> &sorted_ids) {
 }
 
 [[nodiscard]] const RelationCandidate *
-find_selected_relation(const RelationLattice &relations,
+find_selected_relation(const RelationLattice &relations WORDS_LIFETIMEBOUND,
                        const Assignment &assignment,
                        const RelationCandidateKind kind,
                        const std::optional<std::size_t> governor_token,

@@ -25,6 +25,38 @@ gtest_discover_tests(words_tests
     PROPERTIES LABELS unit
 )
 
+# Installs into a scratch prefix, moves it and builds external consumers. The
+# relocation only makes sense when every install directory is relative.
+if(WORDS_INSTALL AND NOT EMSCRIPTEN AND NOT ENABLE_SANITIZERS
+   AND NOT IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}"
+   AND NOT IS_ABSOLUTE "${CMAKE_INSTALL_INCLUDEDIR}"
+   AND NOT IS_ABSOLUTE "${CMAKE_INSTALL_DATADIR}")
+    find_program(WORDS_PKG_CONFIG NAMES pkg-config pkgconf)
+    add_test(
+        NAME words_installed_package
+        COMMAND "${CMAKE_COMMAND}"
+            "-Dproject_binary=${PROJECT_BINARY_DIR}"
+            "-Dtest_binary=${PROJECT_BINARY_DIR}/installed-test/$<CONFIG>"
+            "-Dtest_config=$<CONFIG>"
+            "-Dtest_generator=${CMAKE_GENERATOR}"
+            "-Dtest_platform=${CMAKE_GENERATOR_PLATFORM}"
+            "-Dtest_toolset=${CMAKE_GENERATOR_TOOLSET}"
+            "-Dtest_toolchain=${CMAKE_TOOLCHAIN_FILE}"
+            "-Dtest_compiler=${CMAKE_CXX_COMPILER}"
+            "-Dtest_flags=${CMAKE_CXX_FLAGS}"
+            "-Dtest_libdir=${CMAKE_INSTALL_LIBDIR}"
+            "-Dtest_version=${PROJECT_VERSION}"
+            "-Dtest_module=${WORDS_BUILD_MODULE}"
+            "-Dtest_pkg_config=${WORDS_PKG_CONFIG}"
+            "-Dtest_database=${CMAKE_SOURCE_DIR}/whitakers-words/poc/compact-db/output/words-poc-dense.wwdb"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/package/run.cmake"
+    )
+    set_tests_properties(words_installed_package PROPERTIES LABELS package)
+    if(TARGET words_module)
+        add_dependencies(words_tests words_module)
+    endif()
+endif()
+
 if(NOT EMSCRIPTEN)
     find_program(NODE_EXECUTABLE node)
     if(NODE_EXECUTABLE)

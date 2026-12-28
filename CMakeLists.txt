@@ -1,11 +1,15 @@
-cmake_minimum_required(VERSION 3.14)
+# add_subdirectory(... SYSTEM) needs 3.25; WORDS_BUILD_MODULE needs 3.28.
+cmake_minimum_required(VERSION 3.25)
 
-# Let targets select their warning level without CMake injecting MSVC /W3.
-if(POLICY CMP0092)
-    cmake_policy(SET CMP0092 NEW)
-endif()
+# Keep VERSION in step with the release tag; it names the installed C++ package.
+project(WordsWASM
+    VERSION 1.0.0
+    DESCRIPTION "Latin morphological analysis engine"
+    HOMEPAGE_URL "https://github.com/Fabio3rs/WordsWASM"
+    LANGUAGES C CXX
+)
 
-project(WordsWASM C CXX)
+include(GNUInstallDirs)
 
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
    CMAKE_CXX_COMPILER_VERSION VERSION_LESS 14)
@@ -22,7 +26,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_C_EXTENSIONS OFF)
 
-if ("${CMAKE_BUILD_TYPE}" STREQUAL "Debug")
+if(PROJECT_IS_TOP_LEVEL AND CMAKE_BUILD_TYPE STREQUAL "Debug")
     set(SHOULD_ENABLE_SANITIZERS ON)
 else()
     set(SHOULD_ENABLE_SANITIZERS OFF)
@@ -32,7 +36,7 @@ if(EMSCRIPTEN)
     message(STATUS "Building for WASM")
 endif()
 
-option(ENABLE_TESTS "Enable tests" ON)
+option(ENABLE_TESTS "Enable tests" ${PROJECT_IS_TOP_LEVEL})
 option(ENABLE_SANITIZERS "Enable sanitizers" ${SHOULD_ENABLE_SANITIZERS})
 option(ENABLE_WEB_COMPRESSION "Generate Brotli/Gzip compressed web assets when building with Emscripten" ON)
 option(ENABLE_STATIC_CLI "Statically link the native CLI where the platform supports it" OFF)
@@ -41,6 +45,9 @@ option(WORDS_WASM_PROFILING
     "Keep Wasm function names and expose benchmark-only bindings" OFF)
 option(WORDS_WASM_SOURCE_MAPS
     "Generate Wasm source maps for source-level profiling" OFF)
+option(WORDS_BUILD_MODULE "Build the C++ module (import words;)" OFF)
+option(WORDS_INSTALL "Generate native install and package rules"
+    ${PROJECT_IS_TOP_LEVEL})
 set(WORDS_UNICODE_BACKEND "AUTO" CACHE STRING
     "Unicode backend used by words_core: AUTO, FULL, or COMPACT"
 )
@@ -86,6 +93,9 @@ if(UNIX AND NOT APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     )
 endif()
 
+# words_core embeds the utf8proc objects, so the vendored copy must not install
+# files that would collide with a system libutf8proc.
+set(UTF8PROC_INSTALL OFF CACHE BOOL "" FORCE)
 add_subdirectory(vendor/utf8proc SYSTEM)
 if(NOT EMSCRIPTEN)
     add_subdirectory(vendor/json SYSTEM)
@@ -113,6 +123,34 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         -Wno-documentation-unknown-command
         -Wno-unsafe-buffer-usage
     )
+    # Newer Clang releases extend -Weverything. The two lifetime checks reject
+    # sound code (clear() then reserve() on one reference, spans returned
+    # through subspan()); the remaining lifetime checks stay fatal. -Wnrvo is a
+    # performance hint. Probe each flag because older compilers reject it.
+    include(CheckCXXCompilerFlag)
+    foreach(warning IN ITEMS
+            lifetime-safety-invalidation
+            lifetime-safety-lifetimebound-violation
+            nrvo
+            lifetime-safety-intra-tu-suggestions)
+        string(MAKE_C_IDENTIFIER "WORDS_HAS_W${warning}" has_warning)
+        check_cxx_compiler_flag("-W${warning}" ${has_warning})
+    endforeach()
+    foreach(warning IN ITEMS
+            lifetime-safety-invalidation
+            lifetime-safety-lifetimebound-violation)
+        string(MAKE_C_IDENTIFIER "WORDS_HAS_W${warning}" has_warning)
+        if(${has_warning})
+            target_compile_options(words_project_warnings INTERFACE
+                "-Wno-${warning}"
+            )
+        endif()
+    endforeach()
+    if(WORDS_HAS_Wnrvo)
+        target_compile_options(words_project_warnings INTERFACE
+            -Wno-error=nrvo
+        )
+    endif()
 endif()
 
 if(ENABLE_TESTS)
@@ -212,13 +250,21 @@ if(MSVC AND ENABLE_SANITIZERS)
 endif()
 
 function(words_apply_project_options target_name)
-    target_link_libraries(${target_name} PRIVATE words_project_warnings)
+    # BUILD_INTERFACE keeps these build-only targets out of the exported package.
+    target_link_libraries(${target_name} PRIVATE
+        "$<BUILD_INTERFACE:words_project_warnings>"
+    )
     if(ENABLE_SANITIZERS)
-        target_link_libraries(${target_name} PRIVATE words_project_sanitizers)
+        target_link_libraries(${target_name} PRIVATE
+            "$<BUILD_INTERFACE:words_project_sanitizers>"
+        )
     endif()
 endfunction()
 
 add_library(words_core STATIC)
+add_library(wordswasm::core ALIAS words_core)
+set_target_properties(words_core PROPERTIES EXPORT_NAME core)
+target_compile_features(words_core PUBLIC cxx_std_23)
 target_sources(words_core PRIVATE
     src/artificial.cpp
     src/database.cpp
@@ -232,27 +278,32 @@ target_sources(words_core PRIVATE
 )
 target_include_directories(words_core PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+    "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
 )
 target_include_directories(words_core PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
 )
+# Either Unicode backend is an implementation detail: archive its objects in
+# words_core so consumers link one library and never see backend headers.
 if(WORDS_UNICODE_BACKEND_RESOLVED STREQUAL "COMPACT")
     target_compile_definitions(words_core PRIVATE
         WORDS_UNICODE_BACKEND_COMPACT=1
     )
-    # Only the implementation archive is part of words_core. Its POC-facing
-    # include directories must not leak into production compilation (where the
-    # internal façade intentionally has the same short header name).
-    target_link_libraries(words_core PRIVATE
-        "$<LINK_ONLY:unicode_backend_compact_poc>"
+    target_sources(words_core PRIVATE
+        "$<TARGET_OBJECTS:unicode_backend_compact_poc>"
+        "$<TARGET_OBJECTS:latin_unicode_poc>"
     )
 else()
     target_compile_definitions(words_core PRIVATE
         WORDS_UNICODE_BACKEND_FULL=1
     )
-    # Preserve the native/full target's existing transitive dependency while
-    # the compact target intentionally removes utf8proc from its link graph.
-    target_link_libraries(words_core PUBLIC utf8proc::utf8proc)
+    target_sources(words_core PRIVATE "$<TARGET_OBJECTS:utf8proc>")
+    target_include_directories(words_core SYSTEM PRIVATE
+        "$<TARGET_PROPERTY:utf8proc,INTERFACE_INCLUDE_DIRECTORIES>"
+    )
+    target_compile_definitions(words_core PRIVATE
+        "$<TARGET_PROPERTY:utf8proc,INTERFACE_COMPILE_DEFINITIONS>"
+    )
 endif()
 words_apply_project_options(words_core)
 add_library(WordsWASM_lib ALIAS words_core)
@@ -261,12 +312,43 @@ if(NOT EMSCRIPTEN)
     # WHY: JSON is a presentation backend for the CLI and acceptance fixtures,
     # not part of the analysis engine or its WebAssembly build graph.
     add_library(words_json STATIC src/json.cpp)
+    add_library(wordswasm::json ALIAS words_json)
+    set_target_properties(words_json PROPERTIES EXPORT_NAME json)
     target_link_libraries(words_json
         PUBLIC words_core
-        PRIVATE nlohmann_json::nlohmann_json
+        PRIVATE "$<BUILD_INTERFACE:nlohmann_json::nlohmann_json>"
     )
     words_apply_project_options(words_json)
 endif()
+
+if(WORDS_BUILD_MODULE)
+    if(EMSCRIPTEN)
+        message(FATAL_ERROR "WORDS_BUILD_MODULE is native-only")
+    elseif(CMAKE_VERSION VERSION_LESS 3.28 OR
+           NOT CMAKE_GENERATOR MATCHES "Ninja|Visual Studio")
+        message(FATAL_ERROR
+            "WORDS_BUILD_MODULE requires CMake 3.28+ and Ninja or Visual Studio"
+        )
+    endif()
+    add_library(words_module STATIC)
+    add_library(wordswasm::module ALIAS words_module)
+    set_target_properties(words_module PROPERTIES
+        EXPORT_NAME module
+        CXX_SCAN_FOR_MODULES ON
+    )
+    # Repeated from words_core: consumers rebuild the BMI from this target's
+    # own usage requirements.
+    target_compile_features(words_module PUBLIC cxx_std_23)
+    target_include_directories(words_module PUBLIC
+        "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+        "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
+    )
+    target_sources(words_module PUBLIC
+        FILE_SET CXX_MODULES BASE_DIRS modules FILES modules/words.cppm
+    )
+    target_link_libraries(words_module PUBLIC words_json)
+endif()
+
 if(NOT EMSCRIPTEN)
     # The packer is explicit because its output is a release/test fixture, not
     # a prerequisite for consumers that link only the analysis library.
@@ -278,6 +360,14 @@ if(NOT EMSCRIPTEN)
     )
     target_link_libraries(wwdb_poc_pack PRIVATE nlohmann_json::nlohmann_json)
     words_apply_project_options(wwdb_poc_pack)
+    if(WORDS_HAS_Wlifetime_safety_intra_tu_suggestions)
+        # datasetId hashes this source, so do not annotate it for a warning.
+        set_source_files_properties(
+            whitakers-words/poc/compact-db/wwdb_poc_pack.cpp
+            PROPERTIES COMPILE_OPTIONS
+                -Wno-error=lifetime-safety-intra-tu-suggestions
+        )
+    endif()
 endif()
 
 if(EMSCRIPTEN)
@@ -445,8 +535,10 @@ else()
         endif()
     endif()
 
-    add_subdirectory(tools)
-    add_subdirectory(parsers_investigation)
+    if(PROJECT_IS_TOP_LEVEL)
+        add_subdirectory(tools)
+        add_subdirectory(parsers_investigation)
+    endif()
 endif()
 
 if(ENABLE_TESTS AND GTest_FOUND)
@@ -458,3 +550,14 @@ endif()
 # façade in src/unicode_backend.* when COMPACT is selected; research executables
 # remain opt-in.
 add_subdirectory(whitakers-words/poc/latin-unicode)
+
+if(WORDS_INSTALL AND NOT EMSCRIPTEN)
+    if(ENABLE_SANITIZERS)
+        message(STATUS "Install and package rules are disabled with sanitizers")
+    else()
+        include(cmake/WordsInstall.cmake)
+        if(PROJECT_IS_TOP_LEVEL)
+            include(cmake/WordsPackaging.cmake)
+        endif()
+    endif()
+endif()

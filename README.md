@@ -121,7 +121,12 @@ can select either backend with `WORDS_UNICODE_BACKEND=FULL|COMPACT`.
 
 ## Using the command-line interface
 
-### Linux and macOS
+With the npm package, `wordswasm amamus` uses the bundled database and human
+output by default. Select `--format analysis-v4` or `--format search-v4` when
+you need JSON. The standalone `words_cli` examples below explicitly select
+JSON and use a separately downloaded database.
+
+### Standalone CLI: Linux and macOS
 
 Extract the archive for your platform, enter the directory it creates, and
 point the executable at the separately downloaded full database:
@@ -139,7 +144,7 @@ For Linux on ARM, substitute either the `linux-arm64` or `linux-armhf` archive
 and directory name. For macOS, substitute either the `macos-arm64` or
 `macos-x86_64` archive and directory name.
 
-### Windows PowerShell
+### Standalone CLI: Windows PowerShell
 
 ```powershell
 Expand-Archive words-cli-v1.0.0-windows-x86_64.zip
@@ -150,7 +155,8 @@ Set-Location words-cli-v1.0.0-windows-x86_64\words-cli-v1.0.0-windows-x86_64
   amamus
 ```
 
-The native CLI requires an explicit database and format. Its output formats are:
+The standalone `words_cli` requires an explicit database and format. Both
+distributions support these output formats:
 
 | Format | Compatible database | Output |
 | --- | --- | --- |
@@ -396,6 +402,97 @@ only Windows system/UCRT DLL dependencies. macOS does not support a fully
 static system executable, so the same option embeds the project and vendored
 libraries while retaining only Apple system-library dependencies. The release
 workflow verifies these properties before publishing each binary.
+
+### Installing the C++ library
+
+`cmake --install` installs `words_cli`, the static libraries, the public
+headers, a CMake package, `wordswasm.pc`, and the C++ module interface.
+`WORDS_BUILD_MODULE=ON` also builds the module for CMake consumers; it needs
+CMake 3.28 or newer with Ninja or Visual Studio, and `clang-scan-deps` when
+using Clang.
+
+```sh
+cmake -S . -B build/sdk -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_COMPILER=g++-14 \
+  -DWORDS_BUILD_MODULE=ON \
+  -DENABLE_TESTS=OFF
+cmake --build build/sdk -j"$(nproc)"
+cmake --install build/sdk --prefix "$HOME/.local/sdk"
+```
+
+With that prefix in `CMAKE_PREFIX_PATH`, link the target you need:
+
+```cmake
+find_package(wordswasm 1.0 CONFIG REQUIRED COMPONENTS module)
+target_link_libraries(app PRIVATE wordswasm::module)
+```
+
+| Target | Provides |
+| --- | --- |
+| `wordswasm::core` | The analysis engine, through `<words/engine.hpp>` and related headers. |
+| `wordswasm::json` | The engine plus `<words/json.hpp>`. |
+| `wordswasm::module` | `import words;`, covering both. |
+
+```cpp
+#include <cstddef>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <string>
+#include <utility>
+#include <vector>
+
+import words;
+
+int main(int argc, char **argv) {
+    if (argc != 3) {
+        return 2;
+    }
+    std::ifstream file{argv[1], std::ios::binary};
+    const std::string bytes{std::istreambuf_iterator<char>{file}, {}};
+    std::vector<std::byte> image;
+    for (const char byte : bytes) {
+        image.push_back(static_cast<std::byte>(byte));
+    }
+
+    const auto engine = words::Engine::create(std::move(image));
+    if (!engine) {
+        std::cerr << engine.error().message << '\n';
+        return 1;
+    }
+    const auto result = (*engine)->analyze(argv[2]);
+    std::cout << words::analysis_json_v4(**engine, result) << '\n';
+}
+```
+
+The arguments are a full WWDB and a word. The package does not include a
+database; use one from the matching release.
+
+Other build systems can use pkg-config, with the installed `.pc` directory in
+`PKG_CONFIG_PATH`. The same metadata lets `cxx_execute` find `import words;`:
+
+```sh
+g++-14 -std=c++23 app.cpp $(pkg-config --cflags --libs wordswasm)
+```
+
+This form uses the headers. `pkg-config --variable=cxx_module_words wordswasm`
+prints the module interface to compile when importing it instead.
+
+CPack archives the same installation. Run it from the build directory; the
+source archive includes the submodules and copies the working tree, so create
+it from a clean checkout:
+
+```sh
+cd build/sdk
+cpack                                    # wordswasm-<version>-<system>.tar.gz
+cpack -G DEB                             # wordswasm-dev package
+cpack --config CPackSourceConfig.cmake   # source archive
+```
+
+Install and package rules are disabled in sanitizer builds, which include
+`Debug` by default. The C++ API is
+[experimental](docs/versioning.md#native-c-api-stability).
 
 The supported distribution compiler floors are GCC 14 and LLVM 19. Newer
 versions are supported; the CI exercises GCC 14 and LLVM 19 directly, while

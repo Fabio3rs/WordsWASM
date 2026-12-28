@@ -385,7 +385,8 @@ load_corpus(const std::filesystem::path &path);
 
 class Experiment final {
   public:
-    Experiment(const words::Engine &engine, std::uint64_t max_product,
+    Experiment(const words::Engine &engine WORDS_LIFETIMEBOUND,
+               std::uint64_t max_product,
                words::AnalysisOptions analysis_options = {},
                bool record_rejections = false);
 

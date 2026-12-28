@@ -2530,7 +2530,8 @@ allows_compound(const BoundaryFlag boundary) noexcept {
 }
 
 [[nodiscard]] const AnalysisIR *
-finite_sum_morphology(const Database &database, const QueryResult &auxiliary) {
+finite_sum_morphology(const Database &database,
+                      const QueryResult &auxiliary WORDS_LIFETIMEBOUND) {
     const AnalysisIR *selected{};
     for (const auto &analysis : auxiliary.analyses) {
         const auto *verb = std::get_if<VerbMorphology>(&analysis.morphology);

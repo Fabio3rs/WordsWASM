@@ -207,6 +207,7 @@ WordsWASM's core engine is written in C++23 and targets both native platforms an
 Changes may affect several layers:
 
 * `include/` — public and internal C++ interfaces;
+* `modules/` — the `words` C++ module; export new public names here too;
 * `src/` — native engine implementation;
 * `wasmsrc/` — WebAssembly/Embind integration;
 * `tests/` — unit, differential, data-pipeline, and regression tests;

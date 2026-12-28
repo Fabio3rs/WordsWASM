@@ -32,7 +32,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             cmake ninja-build gcc-14 g++-14 gnat gprbuild libgtest-dev \
-            python3-jsonschema
+            pkg-config python3-jsonschema
 
       - name: Build the Ada oracle and generated source data
         run: |
@@ -45,6 +45,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=gcc-14 \
             -DCMAKE_CXX_COMPILER=g++-14 \
+            -DWORDS_BUILD_MODULE=ON \
             -DENABLE_SANITIZERS=OFF
 
       - name: Build the native engine and WWDB packer
@@ -77,6 +78,50 @@ jobs:
             whitakers-words/poc/compact-db/output/words-poc-dense.wwdb
             whitakers-words/poc/compact-db/output/words-poc-search-only.wwdb
           if-no-files-found: error
+
+  cpp-package:
+    name: C++ package (Clang 19)
+    needs: native
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Download the validated datasets
+        uses: actions/download-artifact@v4
+        with:
+          name: validated-wwdb
+          path: whitakers-words/poc/compact-db/output
+
+      - name: Install the Clang module toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang-19 clang-tools-19 g++-14 libgtest-dev ninja-build pkg-config
+
+      - name: Build the library, module and CLI
+        run: |
+          cmake -S . -B build/package -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang-19 \
+            -DCMAKE_CXX_COMPILER=clang++-19 \
+            -DWORDS_BUILD_MODULE=ON \
+            -DENABLE_SANITIZERS=OFF
+          cmake --build build/package --parallel
+
+      - name: Consume the installed package
+        run: >-
+          ctest --test-dir build/package -L package
+          --output-on-failure --no-tests=error
+
+      - name: Build the binary and source archives
+        run: |
+          cd build/package
+          cpack -G "TGZ;DEB"
+          cpack --config CPackSourceConfig.cmake
 
   native-binaries:
     name: Native CLI (${{ matrix.platform }} ${{ matrix.arch }})
