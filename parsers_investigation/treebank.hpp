@@ -1,7 +1,7 @@
 #pragma once
 
 #include "arc_model.hpp"
-#include "lattice_crf.hpp"
+#include "sieve/lattice_crf.hpp"
 
 #include <cstddef>
 #include <filesystem>

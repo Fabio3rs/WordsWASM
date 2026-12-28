@@ -107,6 +107,10 @@ class Weights final {
         return result;
     }
 
+    void set(const std::uint32_t key, const std::int8_t value) {
+        table_.at(key) = value;
+    }
+
     [[nodiscard]] double operator[](const std::uint32_t key) const noexcept {
         return step * static_cast<double>(table_[key]);
     }

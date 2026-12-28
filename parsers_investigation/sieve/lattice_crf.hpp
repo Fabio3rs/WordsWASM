@@ -1,11 +1,14 @@
 #pragma once
 
 #include "hashed_weights.hpp"
-#include "parser.hpp"
+#include "morphology_features.hpp"
+
+#include "words/lexer.hpp"
+#include "words/model.hpp"
 
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
+#include <expected>
 #include <optional>
 #include <span>
 #include <string>
@@ -64,24 +67,6 @@ using Sentence = std::vector<Token>;
 // sentence its absence means nothing, so no punctuation feature is used.
 [[nodiscard]] bool is_punctuated(const Sentence &sentence) noexcept;
 
-// `gold[token][candidate]`; an empty row marks a token without annotation.
-struct Example final {
-    Sentence sentence;
-    std::vector<std::vector<bool>> gold;
-};
-
-struct TrainingOptions final {
-    std::size_t epochs{4U};
-    double learning_rate{0.2};
-    double l2{1.0e-4};
-    // Adds lemma and word-form features. Without them the model sees only
-    // grammar and a short list of function words.
-    bool lexical{true};
-    std::size_t function_words{250U};
-    double minimum_weight{0.05};
-    std::uint32_t seed{1U};
-};
-
 struct Posterior final {
     std::vector<std::vector<double>> marginals; // per token, sums to one
     std::vector<std::size_t> best;              // most probable sequence
@@ -90,23 +75,39 @@ struct Posterior final {
 // Case, u/v and i/j are not distinctive across editions.
 [[nodiscard]] std::string normalize(std::string_view text);
 
-// The parser's own lattice for `text`, one entry per token. Defined in
-// parser.cpp, which owns lattice construction.
-[[nodiscard]] Sentence make_sentence(const words::Engine &engine,
-                                     std::string_view text,
-                                     words::AnalysisOptions options = {});
-
 [[nodiscard]] bool is_finite(const Candidate &candidate) noexcept;
 
 // Lemma, part of speech and inflection for people.
 [[nodiscard]] std::string describe(const Candidate &candidate);
 
+enum class LoadError : std::uint8_t {
+    truncated,
+    bad_magic,
+    unsupported_version,
+    corrupt
+};
+[[nodiscard]] std::string_view describe(LoadError error) noexcept;
+
+constexpr std::uint32_t key_bits{22U};
+
+struct ModelData final {
+    bool lexical{true};
+    // Divides every score: above one, the model claims less certainty. It
+    // changes no ranking of whole sentences.
+    double temperature{1.0};
+    std::unordered_set<std::string> function_words;
+    hashing::Weights weights{key_bits};
+    std::vector<std::string> provenance;
+};
+
 class Model final {
   public:
-    [[nodiscard]] static Model train(std::span<const Example> examples,
-                                     const TrainingOptions &options);
-    [[nodiscard]] static Model load(const std::filesystem::path &path);
-    void save(const std::filesystem::path &path) const;
+    explicit Model(ModelData data);
+
+    // The model travels as bytes; who reads files is the caller's business.
+    [[nodiscard]] static std::expected<Model, LoadError>
+    from_bytes(std::span<const std::byte> bytes);
+    [[nodiscard]] std::vector<std::byte> to_bytes() const;
 
     // Every token needs at least one candidate.
     [[nodiscard]] Posterior infer(const Sentence &sentence) const;
@@ -115,22 +116,22 @@ class Model final {
                                     std::span<const std::size_t> path) const;
 
     [[nodiscard]] std::size_t weight_count() const noexcept {
-        return weights_.size();
+        return data_.weights.size();
     }
     [[nodiscard]] const std::vector<std::string> &provenance() const noexcept {
-        return provenance_;
+        return data_.provenance;
+    }
+    [[nodiscard]] double temperature() const noexcept {
+        return data_.temperature;
     }
     void set_provenance(std::vector<std::string> sources) {
-        provenance_ = std::move(sources);
+        data_.provenance = std::move(sources);
     }
+    // Stored in hundredths; must be positive.
+    void set_temperature(double temperature);
 
   private:
-    Model();
-
-    bool lexical_{true};
-    std::unordered_set<std::string> function_words_;
-    hashing::Weights weights_;
-    std::vector<std::string> provenance_;
+    ModelData data_;
 };
 
 } // namespace parsers::crf

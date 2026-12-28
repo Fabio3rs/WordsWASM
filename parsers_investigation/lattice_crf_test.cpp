@@ -1,13 +1,16 @@
 #include "arc_model.hpp"
-#include "lattice_crf.hpp"
+#include "crf_training.hpp"
 #include "treebank.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
 #include <ranges>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -130,7 +133,7 @@ void test_model() {
     const auto data = examples();
     crf::TrainingOptions options;
     options.epochs = 12U;
-    const auto model = crf::Model::train(data, options);
+    const auto model = crf::train(data, options);
     require(model.weight_count() > 0U, "training left no weights");
 
     // Unseen noun: only grammar can decide.
@@ -144,20 +147,61 @@ void test_model() {
         check_against_enumeration(model, unseen.sentence);
     }
 
-    const auto again = crf::Model::train(data, options);
+    const auto again = crf::train(data, options);
     const auto sentence = example("urbe", true).sentence;
     require(model.infer(sentence).marginals == again.infer(sentence).marginals,
             "training is not deterministic");
 
     const auto path = std::filesystem::temp_directory_path() /
-                      "wordswasm-lattice-crf-test.json";
-    model.save(path);
-    const auto loaded = crf::Model::load(path);
+                      "wordswasm-lattice-crf-test.wwcr";
+    crf::save(model, path);
+    const auto loaded = crf::load(path);
     std::filesystem::remove(path);
     require(loaded.weight_count() == model.weight_count() &&
                 loaded.infer(sentence).marginals ==
                     model.infer(sentence).marginals,
             "model did not survive a round trip");
+}
+
+void test_image() {
+    using enum crf::LoadError;
+    auto model = crf::train(examples(), {});
+    model.set_provenance({"a.conllu", "b.conllu"});
+    model.set_temperature(1.5);
+    const auto image = model.to_bytes();
+    const auto loaded = crf::Model::from_bytes(image);
+    require(loaded && loaded->to_bytes() == image &&
+                loaded->provenance() == model.provenance() &&
+                near(loaded->temperature(), 1.5),
+            "image did not survive a round trip");
+    const auto fails = [](const std::vector<std::byte> &bytes,
+                          const crf::LoadError error) {
+        const auto result = crf::Model::from_bytes(bytes);
+        return !result && result.error() == error;
+    };
+    for (std::size_t size = 0; size < image.size(); ++size) {
+        require(!crf::Model::from_bytes(std::span{image}.first(size)),
+                "a truncated image was accepted");
+    }
+    auto damaged = image;
+    damaged.front() = std::byte{'{'}; // the former JSON format
+    require(fails(damaged, bad_magic), "foreign file was accepted");
+    damaged = image;
+    damaged[9] = std::byte{0x7F}; // feature version
+    require(fails(damaged, unsupported_version), "old features were accepted");
+    damaged = image;
+    damaged.push_back(std::byte{0});
+    require(fails(damaged, corrupt), "trailing bytes were accepted");
+
+    // Certainty changes, the chosen sequence does not.
+    const auto sentence = example("urbe", true).sentence;
+    const auto warm = model.infer(sentence);
+    check_against_enumeration(model, sentence);
+    model.set_temperature(1.0);
+    const auto cold = model.infer(sentence);
+    require(warm.best == cold.best && std::ranges::max(warm.marginals[1]) <
+                                          std::ranges::max(cold.marginals[1]),
+            "temperature did not only soften the probabilities");
 }
 
 void test_compounds() {
@@ -173,7 +217,7 @@ void test_compounds() {
                         head}},
         {.form = "est",
          .candidates = {verb("sum", words::Mood::indicative), auxiliary}}};
-    const auto model = crf::Model::train(examples(), {});
+    const auto model = crf::train(examples(), {});
     check_against_enumeration(model, sentence);
     const auto posterior = model.infer(sentence);
     require(near(posterior.marginals[0][1], posterior.marginals[1][1]),
@@ -266,7 +310,7 @@ void test_breaks() {
     sentence.back().break_after = crf::Break::strong;
     require(!crf::is_punctuated(sentence),
             "a final period says nothing about clauses");
-    const auto model = crf::Model::train(examples(), {});
+    const auto model = crf::train(examples(), {});
     auto plain = sentence;
     plain.back().break_after = crf::Break::none;
     require(model.infer(sentence).marginals == model.infer(plain).marginals,
@@ -345,6 +389,7 @@ int main() try {
     require(crf::normalize("Jūlia-Vēnit").starts_with("i"), "normalize");
     require(crf::normalize("Iuvenis") == "iuuenis", "normalize u/v");
     test_model();
+    test_image();
     test_compounds();
     test_treebank();
     test_copula();

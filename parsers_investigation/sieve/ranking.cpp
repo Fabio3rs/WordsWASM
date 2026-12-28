@@ -1,0 +1,89 @@
+#include "ranking.hpp"
+
+#include <algorithm>
+#include <functional>
+#include <iterator>
+#include <utility>
+
+namespace parsers {
+
+std::vector<std::size_t> sentence_ends(const ReadingLattice &lattice) {
+    using enum words::BoundaryFlag;
+    std::vector<std::size_t> ends;
+    for (std::size_t token = 0; token < lattice.tokens.size(); ++token) {
+        const bool last = token + 1U == lattice.tokens.size();
+        const bool stop =
+            words::has_any_flag(lattice.tokens[token].boundary_after.flags,
+                                period | question | exclamation) &&
+            !is_abbreviation(lattice.tokens[token]) &&
+            // Both halves of a compound belong to the same sentence.
+            std::ranges::none_of(lattice.candidates[token],
+                                 [](const Candidate &candidate) {
+                                     return candidate.span_role ==
+                                            Candidate::SpanRole::compound_head;
+                                 });
+        if (last || stop) {
+            ends.push_back(token + 1U);
+        }
+    }
+    return ends;
+}
+
+std::vector<std::vector<double>> line_marginals(const crf::Model &model,
+                                                const ReadingLattice &lattice) {
+    const auto line = crf::make_sentence(lattice);
+    std::vector<std::vector<double>> result;
+    result.reserve(line.size());
+    auto begin = line.begin();
+    for (const auto end : sentence_ends(lattice)) {
+        const auto stop =
+            std::next(line.begin(), static_cast<std::ptrdiff_t>(end));
+        std::ranges::move(model.infer(crf::Sentence(begin, stop)).marginals,
+                          std::back_inserter(result));
+        begin = stop;
+    }
+    return result;
+}
+
+std::vector<RankedWord>
+rank_line(const words::Database &database, const crf::Model &model,
+          const std::string_view text,
+          const std::span<const words::QueryResult> results) {
+    auto lattice = make_readings(database, tokenize(text), results);
+    std::vector<RankedWord> words;
+    words.reserve(lattice.tokens.size());
+    for (std::size_t result = 0; result < results.size(); ++result) {
+        const auto parts = results[result].independent_tokens.size();
+        if (parts == 0U) {
+            words.push_back(
+                {.result = result, .token = std::nullopt, .readings = {}});
+        }
+        for (std::size_t token = 0; token < parts; ++token) {
+            words.push_back({.result = result, .token = token, .readings = {}});
+        }
+    }
+    std::vector<bool> known;
+    std::ranges::transform(
+        lattice.candidates, std::back_inserter(known),
+        [](const std::vector<Candidate> &list) { return !list.empty(); });
+    fill_unknown_tokens(lattice);
+    const auto marginals = line_marginals(model, lattice);
+    for (std::size_t token = 0; token < words.size(); ++token) {
+        if (!known[token]) {
+            continue;
+        }
+        auto &readings = words[token].readings;
+        for (std::size_t index = 0; index < marginals[token].size(); ++index) {
+            auto &candidate = lattice.candidates[token][index];
+            readings.push_back(
+                {.probability = marginals[token][index],
+                 .compound = candidate.span_role != Candidate::SpanRole::single,
+                 .origins = std::move(candidate.origins)});
+        }
+        std::ranges::stable_sort(readings, std::ranges::greater{},
+                                 &RankedReading::probability);
+    }
+    return words;
+}
+
+} // namespace parsers

@@ -1,5 +1,5 @@
 #include "arc_model.hpp"
-#include "lattice_crf.hpp"
+#include "crf_training.hpp"
 #include "parser.hpp"
 
 #include "words/engine.hpp"
@@ -432,7 +432,7 @@ int main(const int argc, char *argv[]) try {
     }
     std::optional<parsers::crf::Model> model;
     if (options->crf_model) {
-        model = parsers::crf::Model::load(*options->crf_model);
+        model = parsers::crf::load(*options->crf_model);
     }
     std::optional<parsers::arcs::Model> arc_model;
     if (options->arc_model) {

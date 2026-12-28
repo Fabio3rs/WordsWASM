@@ -1,5 +1,8 @@
 #include "arc_model.hpp"
-#include "lattice_crf.hpp"
+#include "crf_training.hpp"
+#include "parser.hpp"
+#include "sieve/ranking.hpp"
+#include "sieve/reading_lattice.hpp"
 #include "treebank.hpp"
 
 #include <algorithm>
@@ -147,21 +150,6 @@ template <typename T>
                                         : "--conllu is required"};
     }
     return options;
-}
-
-[[nodiscard]] std::vector<std::byte>
-read_bytes(const std::filesystem::path &path) {
-    std::ifstream input{path, std::ios::binary};
-    if (!input) {
-        throw std::runtime_error{"cannot open WWDB image: " + path.string()};
-    }
-    const std::vector<char> characters{std::istreambuf_iterator<char>{input},
-                                       std::istreambuf_iterator<char>{}};
-    std::vector<std::byte> bytes(characters.size());
-    std::ranges::transform(characters, bytes.begin(), [](const char value) {
-        return static_cast<std::byte>(value);
-    });
-    return bytes;
 }
 
 [[nodiscard]] std::string sentence_key(const GoldSentence &sentence) {
@@ -448,13 +436,13 @@ build_arc_examples(const Model &model, const std::vector<GoldSentence> &gold,
 void train(const Options &options, const words::Engine &engine) {
     const auto gold = load_gold(options);
     auto examples = build_examples(engine, gold, options.jobs);
-    auto model = Model::train(examples, options.training);
+    auto model = parsers::crf::train(examples, options.training);
     std::vector<std::string> provenance;
     for (const auto &path : options.treebanks) {
         provenance.push_back(path.filename().string());
     }
     model.set_provenance(provenance);
-    model.save(options.model);
+    parsers::crf::save(model, options.model);
     std::cout << std::format("trained on {} sentences: {} weights -> {}\n",
                              examples.size(), model.weight_count(),
                              options.model.string());
@@ -471,7 +459,7 @@ void train(const Options &options, const words::Engine &engine) {
 }
 
 void evaluate(const Options &options, const words::Engine &engine) {
-    const auto model = Model::load(options.model);
+    const auto model = parsers::crf::load(options.model);
     const auto gold = load_gold(options);
     const auto examples = build_examples(engine, gold, options.jobs);
     constexpr std::uint64_t beam_width{512U};
@@ -526,19 +514,22 @@ void evaluate(const Options &options, const words::Engine &engine) {
 }
 
 void sieve(const Options &options, const words::Engine &engine) {
-    const auto model = Model::load(options.model);
-    const auto tokens = parsers::tokenize(options.text);
-    const auto sentence = parsers::crf::make_sentence(engine, options.text);
-    const auto posterior = model.infer(sentence);
+    const auto model = parsers::crf::load(options.model);
+    auto lattice = parsers::make_readings(engine.database(),
+                                          parsers::tokenize(options.text),
+                                          engine.analyze_line(options.text));
+    parsers::fill_unknown_tokens(lattice);
+    const auto sentence = parsers::crf::make_sentence(lattice);
+    const auto probabilities = parsers::line_marginals(model, lattice);
     for (std::size_t token = 0; token < sentence.size(); ++token) {
-        const auto &marginals = posterior.marginals[token];
+        const auto &marginals = probabilities[token];
         const auto cutoff = options.keep * std::ranges::max(marginals);
         std::vector<std::size_t> order(marginals.size());
         std::ranges::iota(order, 0UZ);
         std::ranges::stable_sort(
             order, std::ranges::greater{},
             [&](const std::size_t index) { return marginals[index]; });
-        std::cout << tokens[token].surface << '\n';
+        std::cout << lattice.tokens[token].surface << '\n';
         for (const auto index : order) {
             const auto &candidate = sentence[token].candidates[index];
             std::cout << std::format(
@@ -558,8 +549,9 @@ int main(const int argc, char *const argv[]) try {
         return 0;
     }
     const auto options = parse_options(arguments);
-    const auto engine = words::Engine::create(
-        read_bytes(options.database), words::EngineConfig{options.dataset_id});
+    const auto engine =
+        words::Engine::create(parsers::crf::read_bytes(options.database),
+                              words::EngineConfig{options.dataset_id});
     if (!engine) {
         throw std::runtime_error{"cannot load WWDB image: " +
                                  engine.error().message};

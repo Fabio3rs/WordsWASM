@@ -1,7 +1,9 @@
 #include "parser.hpp"
 
 #include "arc_model.hpp"
-#include "lattice_crf.hpp"
+#include "sieve/lattice_crf.hpp"
+#include "sieve/ranking.hpp"
+#include "sieve/reading_lattice.hpp"
 
 #include "words/lexeme.hpp"
 #include "words/semantics.hpp"
@@ -154,32 +156,7 @@ enum class Compatibility : std::uint8_t {
     indeterminate,
 };
 
-struct Candidate final {
-    std::size_t source_index{};
-    std::string lemma;
-    words::PartOfSpeech part{words::PartOfSpeech::unknown};
-    words::Morphology morphology;
-    words::VerbKind verb_kind{words::VerbKind::unknown};
-    words::LexicalFrequency lexical_frequency{words::LexicalFrequency::unknown};
-    words::RuleFrequency rule_frequency{words::RuleFrequency::unknown};
-    bool has_rule{};
-    bool enclitic_que{};
-    std::string derivation{"regular"};
-    words::MorphologicalAssessmentIR assessment;
-    enum class SpanRole : std::uint8_t {
-        single,
-        compound_head,
-        compound_auxiliary
-    };
-    SpanRole span_role{SpanRole::single};
-    std::optional<std::size_t> span_partner;
-    std::optional<std::size_t> compound_pair;
-    std::optional<double> probability;
-};
-
-struct Lattice final {
-    std::vector<Token> tokens;
-    std::vector<std::vector<Candidate>> candidates;
+struct Lattice final : ReadingLattice {
     GrammarMode mode{GrammarMode::complete_clause};
     // Set only with an arc model; replaces the hand-written arc domains.
     std::shared_ptr<arcs::Scorer> arc_scorer;
@@ -255,52 +232,7 @@ struct NominalFeatures final {
 }
 
 [[nodiscard]] bool is_finite(const Candidate &candidate) noexcept {
-    const auto *verb =
-        std::get_if<words::VerbMorphology>(&candidate.morphology);
-    return verb != nullptr && verb->mood != words::Mood::unknown &&
-           verb->mood != words::Mood::infinitive &&
-           verb->mood != words::Mood::participle;
-}
-
-[[nodiscard]] words::PartOfSpeech
-surface_part(const words::Morphology &morphology,
-             const words::PartOfSpeech lexical_part) noexcept {
-    return std::visit(
-        [lexical_part]<typename T>(const T &) {
-            using Morphology = std::remove_cvref_t<T>;
-            if constexpr (std::is_same_v<Morphology, words::NounMorphology>) {
-                return words::PartOfSpeech::noun;
-            } else if constexpr (std::is_same_v<Morphology,
-                                                words::PronounMorphology>) {
-                return lexical_part == words::PartOfSpeech::pack
-                           ? lexical_part
-                           : words::PartOfSpeech::pronoun;
-            } else if constexpr (std::is_same_v<Morphology,
-                                                words::AdjectiveMorphology>) {
-                return words::PartOfSpeech::adjective;
-            } else if constexpr (std::is_same_v<Morphology,
-                                                words::NumeralMorphology>) {
-                return words::PartOfSpeech::numeral;
-            } else if constexpr (std::is_same_v<Morphology,
-                                                words::AdverbMorphology>) {
-                return words::PartOfSpeech::adverb;
-            } else if constexpr (std::is_same_v<Morphology,
-                                                words::VerbMorphology>) {
-                return words::PartOfSpeech::verb;
-            } else if constexpr (std::is_same_v<Morphology,
-                                                words::ParticipleMorphology>) {
-                return words::PartOfSpeech::participle;
-            } else if constexpr (std::is_same_v<Morphology,
-                                                words::SupineMorphology>) {
-                return words::PartOfSpeech::supine;
-            } else if constexpr (std::is_same_v<Morphology,
-                                                words::PrepositionMorphology>) {
-                return words::PartOfSpeech::preposition;
-            } else {
-                return lexical_part;
-            }
-        },
-        morphology);
+    return parsers::is_finite(candidate.morphology);
 }
 
 [[nodiscard]] std::string_view
@@ -498,75 +430,7 @@ template <typename T> [[nodiscard]] bool has_support(const T result) noexcept {
 
 [[nodiscard]] MorphologyFeatures
 morphology_features(const Candidate &candidate) noexcept {
-    return std::visit(
-        []<typename T>(const T &value) {
-            using Morphology = std::remove_cvref_t<T>;
-            MorphologyFeatures result;
-            if constexpr (std::is_same_v<Morphology, words::NounMorphology> ||
-                          std::is_same_v<Morphology,
-                                         words::PronounMorphology> ||
-                          std::is_same_v<Morphology,
-                                         words::NumeralMorphology>) {
-                result.grammatical_case = value.grammatical_case;
-                result.number = value.number;
-                result.gender = value.gender;
-                result.set_applicable(MorphologyFeatureKind::grammatical_case);
-                result.set_applicable(MorphologyFeatureKind::number);
-                result.set_applicable(MorphologyFeatureKind::gender);
-            } else if constexpr (std::is_same_v<Morphology,
-                                                words::AdjectiveMorphology>) {
-                result.grammatical_case = value.grammatical_case;
-                result.number = value.number;
-                result.gender = value.gender;
-                result.degree = value.degree;
-                result.set_applicable(MorphologyFeatureKind::grammatical_case);
-                result.set_applicable(MorphologyFeatureKind::number);
-                result.set_applicable(MorphologyFeatureKind::gender);
-                result.set_applicable(MorphologyFeatureKind::degree);
-            } else if constexpr (std::is_same_v<Morphology,
-                                                words::VerbMorphology>) {
-                result.number = value.number;
-                result.tense = value.tense;
-                result.voice = value.voice;
-                result.mood = value.mood;
-                result.person = value.person;
-                result.set_applicable(MorphologyFeatureKind::number);
-                result.set_applicable(MorphologyFeatureKind::tense);
-                result.set_applicable(MorphologyFeatureKind::voice);
-                result.set_applicable(MorphologyFeatureKind::mood);
-                result.set_applicable(MorphologyFeatureKind::person);
-            } else if constexpr (std::is_same_v<Morphology,
-                                                words::ParticipleMorphology>) {
-                result.grammatical_case = value.grammatical_case;
-                result.number = value.number;
-                result.gender = value.gender;
-                result.tense = value.tense;
-                result.voice = value.voice;
-                result.set_applicable(MorphologyFeatureKind::grammatical_case);
-                result.set_applicable(MorphologyFeatureKind::number);
-                result.set_applicable(MorphologyFeatureKind::gender);
-                result.set_applicable(MorphologyFeatureKind::tense);
-                result.set_applicable(MorphologyFeatureKind::voice);
-            } else if constexpr (std::is_same_v<Morphology,
-                                                words::SupineMorphology>) {
-                result.grammatical_case = value.grammatical_case;
-                result.number = value.number;
-                result.gender = value.gender;
-                result.set_applicable(MorphologyFeatureKind::grammatical_case);
-                result.set_applicable(MorphologyFeatureKind::number);
-                result.set_applicable(MorphologyFeatureKind::gender);
-            } else if constexpr (std::is_same_v<Morphology,
-                                                words::PrepositionMorphology>) {
-                result.governs_case = value.governs;
-                result.set_applicable(MorphologyFeatureKind::governs_case);
-            } else if constexpr (std::is_same_v<Morphology,
-                                                words::AdverbMorphology>) {
-                result.degree = value.degree;
-                result.set_applicable(MorphologyFeatureKind::degree);
-            }
-            return result;
-        },
-        candidate.morphology);
+    return parsers::morphology_features(candidate.morphology);
 }
 
 [[nodiscard]] AnalysisChoice analysis_choice(const std::size_t token,
@@ -610,299 +474,28 @@ morphology_features(const Candidate &candidate) noexcept {
                                      std::size_t token,
                                      std::vector<ScoreReason> *reasons);
 
-// Distinct lexemes or rules often yield the same analysis for the parser
-// ("quae", "loco"). Repeating them multiplies the search space without adding
-// a choice, so keep the best-scored provenance of each.
-void merge_equivalent_candidates(std::vector<Candidate> &candidates) {
-    const auto equivalent = [](const Candidate &left, const Candidate &right) {
-        return left.part == right.part && left.lemma == right.lemma &&
-               left.verb_kind == right.verb_kind &&
-               left.enclitic_que == right.enclitic_que &&
-               morphology_features(left) == morphology_features(right);
-    };
-    const auto preference = [](const Candidate &candidate) {
-        return std::pair{candidate_score(candidate, 0U, nullptr),
-                         candidate.assessment.whitaker_trim.accepted()};
-    };
-    std::vector<Candidate> merged;
-    merged.reserve(candidates.size());
-    for (auto &candidate : candidates) {
-        const auto found =
-            std::ranges::find_if(merged, [&](const Candidate &kept) {
-                return equivalent(kept, candidate);
-            });
-        if (found == merged.end()) {
-            merged.push_back(std::move(candidate));
-        } else if (preference(candidate) > preference(*found)) {
-            *found = std::move(candidate);
-        }
-    }
-    for (std::size_t index = 0; index < merged.size(); ++index) {
-        merged[index].source_index = index;
-    }
-    candidates = std::move(merged);
-}
-
 [[nodiscard]] Lattice
 build_lattice(const words::Engine &engine, const std::string_view text,
               const std::vector<LookupOverride> &overrides,
               const words::AnalysisOptions &analysis_options) {
-    Lattice lattice;
-    lattice.tokens = tokenize(text);
-    std::vector<bool> overridden(lattice.tokens.size());
+    auto tokens = tokenize(text);
+    std::map<std::size_t, words::QueryResult> replaced;
     for (const auto &override : overrides) {
-        if (override.token >= lattice.tokens.size() ||
-            override.lookup.empty() || override.reason.empty() ||
-            overridden[override.token]) {
+        if (override.token >= tokens.size() || override.lookup.empty() ||
+            override.reason.empty() || replaced.contains(override.token)) {
             throw std::runtime_error{"invalid lookup override at token " +
                                      std::to_string(override.token)};
         }
-        overridden[override.token] = true;
-        lattice.tokens[override.token].lookup = override.lookup;
+        tokens[override.token].lookup = override.lookup;
+        replaced.emplace(override.token,
+                         engine.analyze(override.lookup, analysis_options));
     }
-    lattice.candidates.reserve(lattice.tokens.size());
-    const auto &database = engine.database();
-    const auto derivation_name =
-        [&database](const words::AnalysisIR &analysis) {
-            if (analysis.derivation.rewritten_form) {
-                for (const auto rewrite_id :
-                     analysis.derivation.rewritten_form->steps()) {
-                    if (database.rewrite(rewrite_id).kind ==
-                        words::RewriteKind::syncope) {
-                        return std::string{"syncope"};
-                    }
-                }
-                return std::string{"orthographic-rewrite"};
-            }
-            if (analysis.derivation.count != 0U) {
-                return std::string{"productive-derivation"};
-            }
-            if (!analysis.rule) {
-                return std::string{"unique"};
-            }
-            return std::string{"regular"};
-        };
-    for (std::size_t token_index = 0; token_index < lattice.tokens.size();
-         ++token_index) {
-        const auto &token = lattice.tokens[token_index];
-        const auto query =
-            overridden[token_index]
-                ? engine.analyze(token.lookup, analysis_options)
-                : engine.analyze(
-                      words::TextToken{.text = token.surface,
-                                       .byte_begin = token.byte_begin,
-                                       .byte_end = token.byte_end,
-                                       .boundary_after = token.boundary_after},
-                      analysis_options);
-        std::vector<Candidate> candidates;
-        candidates.reserve(query.analyses.size());
-        for (std::size_t index = 0; index < query.analyses.size(); ++index) {
-            const auto &analysis = query.analyses[index];
-            const auto &lexeme = database.lexeme(analysis.lexeme);
-            bool enclitic_que{};
-            for (const auto addon_id : analysis.derivation.steps()) {
-                const auto kind = database.addon_kind(addon_id);
-                if (kind != words::AddonKind::tackon &&
-                    kind != words::AddonKind::packon) {
-                    continue;
-                }
-                const auto &tackon = database.tackon(addon_id);
-                if (tackon.enclitic &&
-                    database.tackon_string(tackon.fix) == "que") {
-                    enclitic_que = true;
-                }
-            }
-            auto rule_frequency = words::RuleFrequency::unknown;
-            if (analysis.rule) {
-                rule_frequency = database.rule(*analysis.rule).frequency;
-            }
-            candidates.push_back(Candidate{
-                .source_index = index,
-                .lemma = words::citation_lemma(database, lexeme, token.lookup),
-                .part =
-                    surface_part(analysis.morphology, lexeme.part_of_speech),
-                .morphology = analysis.morphology,
-                .verb_kind = lexeme.verb_kind,
-                .lexical_frequency = lexeme.frequency,
-                .rule_frequency = rule_frequency,
-                .has_rule = analysis.rule.has_value(),
-                .enclitic_que = enclitic_que,
-                .derivation = derivation_name(analysis),
-                .assessment = analysis.assessment,
-                .span_role = Candidate::SpanRole::single,
-                .span_partner = std::nullopt,
-                .compound_pair = std::nullopt,
-                .probability = std::nullopt,
-            });
-        }
-        for (const auto &artificial : query.artificial_analyses) {
-            std::visit(
-                [&](const auto &analysis) {
-                    using Artificial = std::remove_cvref_t<decltype(analysis)>;
-                    if constexpr (std::is_same_v<Artificial,
-                                                 words::RomanNumeralIR>) {
-                        words::MorphologicalAssessmentIR assessment;
-                        assessment.generated_by_whitaker = false;
-                        candidates.push_back(Candidate{
-                            .source_index = candidates.size(),
-                            .lemma = token.lookup,
-                            .part = words::PartOfSpeech::numeral,
-                            .morphology = words::InvariableMorphology{},
-                            .verb_kind = words::VerbKind::unknown,
-                            .lexical_frequency =
-                                words::LexicalFrequency::unknown,
-                            .rule_frequency = words::RuleFrequency::unknown,
-                            .has_rule = false,
-                            .enclitic_que = false,
-                            .derivation = "artificial-roman-numeral",
-                            .assessment = assessment,
-                            .span_role = Candidate::SpanRole::single,
-                            .span_partner = std::nullopt,
-                            .compound_pair = std::nullopt,
-                            .probability = std::nullopt,
-                        });
-                    }
-                },
-                artificial);
-        }
-        merge_equivalent_candidates(candidates);
-        lattice.candidates.push_back(std::move(candidates));
-    }
-
-    // A verbal compound consumes two lexical tokens in the core. Preserve
-    // both surface nodes for dependency parsing by adding a coupled head/aux
-    // candidate pair instead of collapsing the token sequence.
-    std::size_t compound_pair{};
-    for (std::size_t token = 0; token + 1U < lattice.tokens.size(); ++token) {
-        if (overridden[token] || overridden[token + 1U]) {
-            continue;
-        }
-        const auto begin = lattice.tokens[token].byte_begin;
-        const auto end = lattice.tokens[token + 1U].byte_end;
-        const auto query = engine.analyze_text(text.substr(begin, end - begin),
-                                               analysis_options);
-        for (const auto &analysis : query.compound_analyses) {
-            const auto &lexeme = database.lexeme(analysis.lexeme);
-            auto rule_frequency = words::RuleFrequency::unknown;
-            if (analysis.source_rule) {
-                rule_frequency = database.rule(*analysis.source_rule).frequency;
-            }
-            const auto pair = compound_pair++;
-            const auto head_index = lattice.candidates[token].size();
-            const auto auxiliary_index = lattice.candidates[token + 1U].size();
-            lattice.candidates[token].push_back(Candidate{
-                .source_index = head_index,
-                .lemma = words::citation_lemma(database, lexeme,
-                                               lattice.tokens[token].lookup),
-                .part = words::PartOfSpeech::verb,
-                .morphology = analysis.morphology,
-                .verb_kind = lexeme.verb_kind,
-                .lexical_frequency = lexeme.frequency,
-                .rule_frequency = rule_frequency,
-                .has_rule = analysis.source_rule.has_value(),
-                .enclitic_que = false,
-                .derivation = "verbal-compound",
-                .assessment = analysis.assessment,
-                .span_role = Candidate::SpanRole::compound_head,
-                .span_partner = token + 1U,
-                .compound_pair = pair,
-                .probability = std::nullopt,
-            });
-            lattice.candidates[token + 1U].push_back(Candidate{
-                .source_index = auxiliary_index,
-                .lemma = "sum",
-                .part = words::PartOfSpeech::verb,
-                .morphology = words::InvariableMorphology{},
-                .verb_kind = words::VerbKind::to_be,
-                .lexical_frequency = words::LexicalFrequency::unknown,
-                .rule_frequency = words::RuleFrequency::unknown,
-                .has_rule = false,
-                .enclitic_que = false,
-                .derivation = "compound-auxiliary",
-                .assessment = analysis.assessment,
-                .span_role = Candidate::SpanRole::compound_auxiliary,
-                .span_partner = token,
-                .compound_pair = pair,
-                .probability = std::nullopt,
-            });
-        }
-    }
+    Lattice lattice;
+    ReadingLattice &readings = lattice;
+    readings =
+        make_readings(engine.database(), std::move(tokens),
+                      engine.analyze_line(text, analysis_options), replaced);
     return lattice;
-}
-
-// A word missing from the dictionary must not discard the sentence. The
-// wildcard has unknown nominal features: it can complete a preposition, but
-// never counts as positive evidence of agreement.
-void fill_unknown_tokens(Lattice &lattice) {
-    for (std::size_t token = 0; token < lattice.candidates.size(); ++token) {
-        if (!lattice.candidates[token].empty()) {
-            continue;
-        }
-        words::MorphologicalAssessmentIR assessment;
-        assessment.generated_by_whitaker = false;
-        lattice.candidates[token].push_back(Candidate{
-            .source_index = 0U,
-            .lemma = lattice.tokens[token].lookup,
-            .part = words::PartOfSpeech::unknown,
-            .morphology = words::NounMorphology{},
-            .verb_kind = words::VerbKind::unknown,
-            .lexical_frequency = words::LexicalFrequency::unknown,
-            .rule_frequency = words::RuleFrequency::unknown,
-            .has_rule = false,
-            .enclitic_que = false,
-            .derivation = "unknown-token",
-            .assessment = assessment,
-            .span_role = Candidate::SpanRole::single,
-            .span_partner = std::nullopt,
-            .compound_pair = std::nullopt,
-            .probability = std::nullopt,
-        });
-    }
-}
-
-// "Cn. Pompeius": the period belongs to an abbreviated praenomen.
-[[nodiscard]] bool is_abbreviation(const Token &token) {
-    const auto &text = token.surface;
-    return !text.empty() && text.front() >= 'A' && text.front() <= 'Z' &&
-           (text.size() <= 2U || text == "Sex" || text == "Ser") &&
-           !words::has_any_flag(token.boundary_after.flags,
-                                words::BoundaryFlag::comma |
-                                    words::BoundaryFlag::semicolon |
-                                    words::BoundaryFlag::colon);
-}
-
-[[nodiscard]] crf::Sentence crf_sentence(const Lattice &lattice) {
-    crf::Sentence sentence;
-    sentence.reserve(lattice.tokens.size());
-    for (std::size_t token = 0; token < lattice.tokens.size(); ++token) {
-        auto &entry = sentence.emplace_back(crf::Token{
-            .form = crf::normalize(lattice.tokens[token].lookup),
-            .break_after =
-                is_abbreviation(lattice.tokens[token])
-                    ? crf::Break::none
-                    : crf::classify(lattice.tokens[token].boundary_after.flags),
-            .candidates = {}});
-        entry.candidates.reserve(lattice.candidates[token].size());
-        for (const auto &candidate : lattice.candidates[token]) {
-            entry.candidates.push_back(crf::Candidate{
-                .part = candidate.part,
-                .features = morphology_features(candidate),
-                .verb_kind = candidate.verb_kind,
-                .lexical_frequency = candidate.lexical_frequency,
-                .rule_frequency = candidate.rule_frequency,
-                .span_role = static_cast<crf::SpanRole>(
-                    std::to_underlying(candidate.span_role)),
-                .compound_pair = candidate.compound_pair,
-                .enclitic_que = candidate.enclitic_que,
-                .trim_compatible =
-                    candidate.assessment.whitaker_trim.accepted(),
-                .derivation = candidate.derivation,
-                .lemma = crf::normalize(candidate.lemma),
-                .manual_score = candidate_score(candidate, token, nullptr),
-            });
-        }
-    }
-    return sentence;
 }
 
 [[nodiscard]] constexpr std::string_view
@@ -1893,49 +1486,15 @@ void add_score_reason(std::vector<ScoreReason> *const reasons,
                                      const std::size_t token,
                                      std::vector<ScoreReason> *const reasons) {
     double score{};
-    const auto lexical_weight = [](const words::LexicalFrequency frequency) {
-        constexpr std::array weights{
-            std::pair{words::LexicalFrequency::very_frequent, 11.0},
-            std::pair{words::LexicalFrequency::frequent, 10.0},
-            std::pair{words::LexicalFrequency::common, 9.0},
-            std::pair{words::LexicalFrequency::lesser, 8.0},
-            std::pair{words::LexicalFrequency::uncommon, 7.0},
-            std::pair{words::LexicalFrequency::very_rare, 6.0},
-            std::pair{words::LexicalFrequency::inscription, 5.0},
-            std::pair{words::LexicalFrequency::graffiti, 4.0},
-            std::pair{words::LexicalFrequency::pliny, 5.0},
-        };
-        const auto found = std::ranges::find(
-            weights, frequency,
-            &std::pair<words::LexicalFrequency, double>::first);
-        return found == weights.end() ? 0.0 : found->second;
-    };
     if (candidate.lexical_frequency != words::LexicalFrequency::unknown) {
-        const double delta = lexical_weight(candidate.lexical_frequency);
+        const double delta = frequency_weight(candidate.lexical_frequency);
         score += delta;
         add_score_reason(reasons, "S001", delta,
                          "token " + std::to_string(token) + " lemma " +
                              candidate.lemma + " lexical-frequency");
     }
-    const auto rule_weight = [](const words::RuleFrequency frequency) {
-        constexpr std::array weights{
-            std::pair{words::RuleFrequency::most_frequent, 5.5},
-            std::pair{words::RuleFrequency::sometimes, 5.0},
-            std::pair{words::RuleFrequency::uncommon, 4.5},
-            std::pair{words::RuleFrequency::infrequent, 4.0},
-            std::pair{words::RuleFrequency::rare, 3.5},
-            std::pair{words::RuleFrequency::very_rare, 3.0},
-            std::pair{words::RuleFrequency::inscription, 2.5},
-            std::pair{words::RuleFrequency::reserved_m, 0.0},
-            std::pair{words::RuleFrequency::reserved_n, 0.0},
-        };
-        const auto found =
-            std::ranges::find(weights, frequency,
-                              &std::pair<words::RuleFrequency, double>::first);
-        return found == weights.end() ? 0.0 : found->second;
-    };
     if (candidate.rule_frequency != words::RuleFrequency::unknown) {
-        const double delta = rule_weight(candidate.rule_frequency);
+        const double delta = frequency_weight(candidate.rule_frequency);
         score += delta;
         add_score_reason(reasons, "S002", delta,
                          "token " + std::to_string(token) +
@@ -1943,14 +1502,14 @@ void add_score_reason(std::vector<ScoreReason> *const reasons,
     } else if (!candidate.has_rule) {
         // UNIQUES has no fabricated inflection rule. Its absence is not an
         // unknown-frequency penalty; treat it like an ordinary common rule.
-        score += 5.5;
-        add_score_reason(reasons, "S002", 5.5,
+        score += unique_form_weight;
+        add_score_reason(reasons, "S002", unique_form_weight,
                          "token " + std::to_string(token) +
                              " unique-form-without-rule");
     }
     if (is_finite(candidate)) {
-        score += 2.0;
-        add_score_reason(reasons, "S012", 2.0,
+        score += finite_verb_weight;
+        add_score_reason(reasons, "S012", finite_verb_weight,
                          "token " + std::to_string(token) +
                              " finite-clause-anchor");
     }
@@ -4680,21 +4239,6 @@ std::string_view grammar_mode_name(const GrammarMode mode) noexcept {
     return mode == GrammarMode::fragment ? "fragment" : "complete-clause";
 }
 
-std::vector<Token> tokenize(const std::string_view text) {
-    std::vector<Token> result;
-    words::TextTokenCursor cursor{text};
-    while (const auto token = cursor.next()) {
-        result.push_back(Token{
-            .surface = std::string{token->text},
-            .lookup = std::string{token->text},
-            .byte_begin = token->byte_begin,
-            .byte_end = token->byte_end,
-            .boundary_after = token->boundary_after,
-        });
-    }
-    return result;
-}
-
 std::vector<Fixture> load_corpus(const std::filesystem::path &path) {
     std::ifstream input{path};
     if (!input) {
@@ -4914,14 +4458,6 @@ Experiment::Experiment(const words::Engine &engine,
     }
 }
 
-crf::Sentence crf::make_sentence(const words::Engine &engine,
-                                 const std::string_view text,
-                                 const words::AnalysisOptions options) {
-    auto lattice = build_lattice(engine, text, {}, options);
-    fill_unknown_tokens(lattice);
-    return crf_sentence(lattice);
-}
-
 Result Experiment::run(const Fixture &fixture, const Strategy strategy) const {
     const auto started = Clock::now();
     Result result;
@@ -4994,7 +4530,7 @@ Result Experiment::run(const Fixture &fixture, const Strategy strategy) const {
         fill_unknown_tokens(lattice);
     }
     if (models_.morphology != nullptr && strategy != Strategy::morphology) {
-        auto sentence = crf_sentence(lattice);
+        auto sentence = crf::make_sentence(lattice);
         const auto posterior = models_.morphology->infer(sentence);
         if (models_.arcs != nullptr) {
             lattice.arc_scorer = std::make_shared<arcs::Scorer>(
@@ -5550,6 +5086,51 @@ bool Experiment::self_test(const std::vector<Fixture> &fixtures,
             merge_equivalent_candidates(merged);
             if (candidates.empty() || merged.size() != candidates.size()) {
                 failure = "lattice repeats an equivalent candidate";
+                return false;
+            }
+        }
+    }
+    {
+        const std::string text{
+            "Cn. Pompeius venit. Capharnaum puella amata est? Quae loco"};
+        const auto results = engine_.analyze_line(text, analysis_options_);
+        const auto lattice =
+            make_readings(engine_.database(), tokenize(text), results);
+        if (sentence_ends(lattice) != std::vector<std::size_t>{3U, 7U, 9U}) {
+            failure = "line was not cut into its sentences";
+            return false;
+        }
+        const auto ranked = rank_line(
+            engine_.database(), crf::Model{crf::ModelData{}}, text, results);
+        if (ranked.size() != lattice.tokens.size() ||
+            !ranked[3].readings.empty()) {
+            failure = "ranking lost a word or invented a reading";
+            return false;
+        }
+        for (const auto &word : ranked) {
+            const auto &result = results[word.result];
+            const auto expected =
+                word.token
+                    ? result.independent_tokens[*word.token].analyses.size()
+                    : result.analyses.size();
+            double total{};
+            std::vector<std::size_t> origins;
+            std::size_t compounds{};
+            for (const auto &reading : word.readings) {
+                total += reading.probability;
+                if (reading.compound) {
+                    ++compounds;
+                } else {
+                    origins.insert(origins.end(), reading.origins.begin(),
+                                   reading.origins.end());
+                }
+            }
+            std::ranges::sort(origins);
+            origins.erase(std::ranges::unique(origins).begin(), origins.end());
+            if (origins.size() != expected ||
+                compounds != result.compound_analyses.size() ||
+                (!word.readings.empty() && std::abs(total - 1.0) > 1.0e-9)) {
+                failure = "ranked readings do not account for every analysis";
                 return false;
             }
         }

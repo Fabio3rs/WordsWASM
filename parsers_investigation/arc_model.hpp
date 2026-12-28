@@ -1,7 +1,7 @@
 #pragma once
 
-#include "hashed_weights.hpp"
-#include "lattice_crf.hpp"
+#include "sieve/hashed_weights.hpp"
+#include "sieve/lattice_crf.hpp"
 
 #include <cstddef>
 #include <cstdint>

@@ -1,40 +1,16 @@
-#include "lattice_crf.hpp"
+#include "crf_lattice.hpp"
 
-#include "words/semantics.hpp"
-
-#include <nlohmann/json.hpp>
-
-#include <algorithm>
-#include <array>
-#include <cmath>
-#include <concepts>
-#include <fstream>
 #include <initializer_list>
-#include <iterator>
-#include <limits>
-#include <map>
-#include <numeric>
-#include <random>
+#include <optional>
 #include <stdexcept>
-#include <unordered_map>
 #include <utility>
 
-namespace parsers::crf {
+namespace parsers::crf::detail {
 namespace {
 
 using hashing::code;
 using hashing::combine;
 using hashing::text_hash;
-
-using Key = std::uint32_t;
-using Keys = std::vector<Key>;
-using Matrix = std::vector<std::vector<double>>;
-
-constexpr std::uint32_t key_bits{22U};
-constexpr double impossible{-std::numeric_limits<double>::infinity()};
-constexpr std::string_view model_schema{"words-lattice-crf"};
-// Bump whenever a feature template changes: old weights become meaningless.
-constexpr std::uint32_t feature_version{1U};
 
 enum class Feature : std::uint8_t {
     lexical_frequency,
@@ -88,29 +64,6 @@ template <typename... Values>
     return static_cast<Key>(combine({code(name), code(values)...}) >>
                             (64U - key_bits));
 }
-
-// Facts shared by many templates, computed once per candidate.
-struct View final {
-    const Candidate *source{};
-    std::uint64_t part{};
-    std::uint64_t mood_tense{};
-    std::uint64_t tag{};
-    std::uint64_t lemma{};
-    words::GrammaticalCase grammatical_case{};
-    bool nominal{};
-    bool noun_like{};
-    bool finite{};
-    Keys keys;
-};
-
-struct ViewToken final {
-    std::uint64_t form{};
-    bool function_word{};
-    bool can_be_finite{};
-    std::uint64_t parts{};          // bit set of parts of speech
-    std::uint64_t governed_cases{}; // bit set of prepositional government
-    std::vector<View> candidates;
-};
 
 [[nodiscard]] bool agrees(const View &left, const View &right) noexcept {
     if (!left.nominal || !right.nominal ||
@@ -334,7 +287,29 @@ void add_word_features(const std::vector<ViewToken> &tokens,
     }
 }
 
-[[nodiscard]] std::vector<ViewToken>
+// Running log(sum(exp)) without materializing the terms.
+class LogSum final {
+  public:
+    void add(const double value) noexcept {
+        if (!std::isfinite(value)) {
+            return;
+        }
+        if (!std::isfinite(total_)) {
+            total_ = value;
+            return;
+        }
+        const auto high = std::max(total_, value);
+        total_ = high + std::log1p(std::exp(std::min(total_, value) - high));
+    }
+    [[nodiscard]] double value() const noexcept { return total_; }
+
+  private:
+    double total_{impossible};
+};
+
+} // namespace
+
+std::vector<ViewToken>
 make_views(const Sentence &sentence,
            const std::unordered_set<std::string> &function_words,
            const bool lexical) {
@@ -373,17 +348,7 @@ make_views(const Sentence &sentence,
     return tokens;
 }
 
-struct PairKeys final {
-    std::array<Key, 6> keys{};
-    std::size_t count{};
-
-    void add(const Key key) noexcept { keys.at(count++) = key; }
-    [[nodiscard]] std::span<const Key> values() const noexcept {
-        return std::span<const Key>{keys}.first(count);
-    }
-};
-
-[[nodiscard]] PairKeys pair_features(const View &left, const View &right) {
+PairKeys pair_features(const View &left, const View &right) {
     using enum Feature;
     const auto &a = left.source->features;
     const auto &b = right.source->features;
@@ -410,90 +375,15 @@ struct PairKeys final {
     return result;
 }
 
-// The two halves of a verbal compound stand or fall together (H012).
-[[nodiscard]] bool may_follow(const Candidate &left,
-                              const Candidate &right) noexcept {
+bool may_follow(const Candidate &left, const Candidate &right) noexcept {
     const bool head = left.span_role == SpanRole::compound_head;
     const bool auxiliary = right.span_role == SpanRole::compound_auxiliary;
     return head == auxiliary &&
            (!head || left.compound_pair == right.compound_pair);
 }
 
-struct Scores final {
-    Matrix nodes;
-    std::vector<Matrix> edges; // edges[token][previous][current]
-};
-
-template <typename WeightOf>
-[[nodiscard]] Scores score_lattice(const std::vector<ViewToken> &tokens,
-                                   const WeightOf &weight_of) {
-    const auto sum = [&](const std::span<const Key> keys) {
-        return std::accumulate(keys.begin(), keys.end(), 0.0,
-                               [&](const double total, const Key key) {
-                                   return total + weight_of(key);
-                               });
-    };
-    Scores scores;
-    scores.nodes.resize(tokens.size());
-    scores.edges.resize(tokens.size());
-    for (std::size_t token = 0; token < tokens.size(); ++token) {
-        for (const auto &view : tokens[token].candidates) {
-            const auto role = view.source->span_role;
-            const bool dangling =
-                (token == 0U && role == SpanRole::compound_auxiliary) ||
-                (token + 1U == tokens.size() &&
-                 role == SpanRole::compound_head);
-            scores.nodes[token].push_back(dangling ? impossible
-                                                   : sum(view.keys));
-        }
-        if (token == 0U) {
-            continue;
-        }
-        for (const auto &left : tokens[token - 1U].candidates) {
-            auto &row = scores.edges[token].emplace_back();
-            row.reserve(tokens[token].candidates.size());
-            for (const auto &right : tokens[token].candidates) {
-                row.push_back(may_follow(*left.source, *right.source)
-                                  ? sum(pair_features(left, right).values())
-                                  : impossible);
-            }
-        }
-    }
-    return scores;
-}
-
-// Running log(sum(exp)) without materializing the terms.
-class LogSum final {
-  public:
-    void add(const double value) noexcept {
-        if (!std::isfinite(value)) {
-            return;
-        }
-        if (!std::isfinite(total_)) {
-            total_ = value;
-            return;
-        }
-        const auto high = std::max(total_, value);
-        total_ = high + std::log1p(std::exp(std::min(total_, value) - high));
-    }
-    [[nodiscard]] double value() const noexcept { return total_; }
-
-  private:
-    double total_{impossible};
-};
-
-struct Expectations final {
-    double log_partition{impossible};
-    Matrix nodes;
-    std::vector<Matrix> edges;
-};
-
-using Gold = std::vector<std::vector<bool>>;
-
-// Forward-backward; `gold` restricts the paths to annotated candidates.
-[[nodiscard]] Expectations expectations(const Scores &scores,
-                                        const Gold *const gold,
-                                        const bool with_edges) {
+Expectations expectations(const Scores &scores, const Gold *const gold,
+                          const bool with_edges) {
     const auto length = scores.nodes.size();
     const auto allowed = [&](const std::size_t token,
                              const std::size_t candidate) {
@@ -580,7 +470,7 @@ using Gold = std::vector<std::vector<bool>>;
     return result;
 }
 
-[[nodiscard]] std::vector<std::size_t> best_path(const Scores &scores) {
+std::vector<std::size_t> best_path(const Scores &scores) {
     const auto length = scores.nodes.size();
     Matrix best(length);
     std::vector<std::vector<std::size_t>> origin(length);
@@ -616,284 +506,4 @@ using Gold = std::vector<std::vector<bool>>;
     return path;
 }
 
-// Frequent forms that are never nouns, plus any very frequent form.
-[[nodiscard]] std::unordered_set<std::string>
-select_function_words(const std::span<const Example> examples,
-                      const std::size_t limit) {
-    constexpr std::size_t minimum_count{8U};
-    constexpr std::size_t always_count{250U};
-    struct Entry final {
-        std::size_t count{};
-        bool closed{};
-    };
-    std::map<std::string, Entry> entries;
-    for (const auto &example : examples) {
-        for (const auto &token : example.sentence) {
-            auto &entry = entries[token.form];
-            ++entry.count;
-            entry.closed = std::ranges::none_of(
-                token.candidates, [](const Candidate &candidate) {
-                    return candidate.part == words::PartOfSpeech::noun ||
-                           candidate.part == words::PartOfSpeech::unknown;
-                });
-        }
-    }
-    std::vector<std::pair<std::size_t, std::string>> ranked;
-    for (const auto &[form, entry] : entries) {
-        if (entry.count >= minimum_count &&
-            (entry.closed || entry.count > always_count)) {
-            ranked.emplace_back(entry.count, form);
-        }
-    }
-    std::ranges::sort(ranked, std::greater{});
-    ranked.resize(std::min(ranked.size(), limit));
-    std::unordered_set<std::string> result;
-    for (auto &[count, form] : ranked) {
-        result.insert(std::move(form));
-    }
-    return result;
-}
-
-void accumulate_gradient(const std::vector<ViewToken> &tokens,
-                         const Expectations &observed,
-                         const Expectations &expected,
-                         std::unordered_map<Key, double> &gradient) {
-    constexpr double negligible{1.0e-6};
-    const auto add = [&](const std::span<const Key> keys, const double delta) {
-        if (std::abs(delta) > negligible) {
-            for (const auto key : keys) {
-                gradient[key] += delta;
-            }
-        }
-    };
-    for (std::size_t token = 0; token < tokens.size(); ++token) {
-        const auto &current = tokens[token].candidates;
-        for (std::size_t index = 0; index < current.size(); ++index) {
-            add(current[index].keys,
-                observed.nodes[token][index] - expected.nodes[token][index]);
-        }
-        if (token == 0U) {
-            continue;
-        }
-        const auto &previous = tokens[token - 1U].candidates;
-        for (std::size_t left = 0; left < previous.size(); ++left) {
-            for (std::size_t right = 0; right < current.size(); ++right) {
-                add(pair_features(previous[left], current[right]).values(),
-                    observed.edges[token][left][right] -
-                        expected.edges[token][left][right]);
-            }
-        }
-    }
-}
-
-} // namespace
-
-std::string normalize(const std::string_view text) {
-    std::string result;
-    result.reserve(text.size());
-    for (const char character : text) {
-        const auto byte = static_cast<unsigned char>(character);
-        if (byte >= 0x80U) {
-            result.push_back(character);
-            continue;
-        }
-        const char lower = character >= 'A' && character <= 'Z'
-                               ? static_cast<char>(character - 'A' + 'a')
-                               : character;
-        if (lower >= 'a' && lower <= 'z') {
-            result.push_back(lower == 'v' ? 'u' : lower == 'j' ? 'i' : lower);
-        }
-    }
-    return result;
-}
-
-Break classify(const words::BoundaryFlag flags) noexcept {
-    using enum words::BoundaryFlag;
-    if (words::has_any_flag(flags, period | colon | semicolon | question |
-                                       exclamation)) {
-        return Break::strong;
-    }
-    return words::has_any_flag(flags, comma | dash | bracket) ? Break::weak
-                                                              : Break::none;
-}
-
-bool is_punctuated(const Sentence &sentence) noexcept {
-    return !sentence.empty() &&
-           std::ranges::any_of(sentence.begin(), std::prev(sentence.end()),
-                               [](const Token &token) {
-                                   return token.break_after != Break::none;
-                               });
-}
-
-bool is_finite(const Candidate &candidate) noexcept {
-    using enum words::Mood;
-    const auto mood = candidate.features.mood;
-    return candidate.part == words::PartOfSpeech::verb && mood != unknown &&
-           mood != infinitive && mood != participle;
-}
-
-std::string describe(const Candidate &candidate) {
-    constexpr std::array<std::string_view, 16> parts{
-        "unknown",      "noun",    "pronoun",     "pack",
-        "adjective",    "numeral", "adverb",      "verb",
-        "participle",   "supine",  "preposition", "conjunction",
-        "interjection", "tackon",  "prefix",      "suffix",
-    };
-    const auto &value = candidate.features;
-    auto result =
-        candidate.lemma + " (" + std::string{parts.at(code(candidate.part))};
-    const auto append = [&](const std::string_view name) {
-        if (!name.empty()) {
-            result += ' ';
-            result += name;
-        }
-    };
-    append(words::case_name(value.grammatical_case));
-    if (value.governs_case != words::GrammaticalCase::unknown) {
-        append("+");
-        result += words::case_name(value.governs_case);
-    }
-    append(words::number_name(value.number));
-    append(words::gender_name(value.gender));
-    append(value.degree == words::Degree::positive
-               ? std::string_view{}
-               : words::degree_name(value.degree));
-    append(words::tense_name(value.tense));
-    append(words::voice_name(value.voice));
-    append(words::mood_name(value.mood));
-    if (value.person != words::Person::unknown) {
-        append(std::to_string(code(value.person)));
-    }
-    if (candidate.span_role != SpanRole::single) {
-        append(candidate.span_role == SpanRole::compound_head
-                   ? "compound-head"
-                   : "compound-auxiliary");
-    }
-    return result + ')';
-}
-
-Model::Model() : weights_{key_bits} {}
-
-Posterior Model::infer(const Sentence &sentence) const {
-    const auto tokens = make_views(sentence, function_words_, lexical_);
-    const auto scores =
-        score_lattice(tokens, [this](const Key key) { return weights_[key]; });
-    auto computed = expectations(scores, nullptr, false);
-    if (!sentence.empty() && !std::isfinite(computed.log_partition)) {
-        throw std::invalid_argument{"CRF lattice has no coupled path"};
-    }
-    return {.marginals = std::move(computed.nodes), .best = best_path(scores)};
-}
-
-double Model::path_score(const Sentence &sentence,
-                         const std::span<const std::size_t> path) const {
-    const auto tokens = make_views(sentence, function_words_, lexical_);
-    const auto scores =
-        score_lattice(tokens, [this](const Key key) { return weights_[key]; });
-    double total{};
-    for (std::size_t token = 0; token < tokens.size(); ++token) {
-        total += scores.nodes[token].at(path[token]);
-        if (token != 0U) {
-            total += scores.edges[token].at(path[token - 1U]).at(path[token]);
-        }
-    }
-    return total;
-}
-
-Model Model::train(const std::span<const Example> examples,
-                   const TrainingOptions &options) {
-    Model model;
-    model.lexical_ = options.lexical;
-    model.function_words_ =
-        select_function_words(examples, options.function_words);
-    // Dense during training only; the finished model keeps nonzero weights.
-    std::vector<double> weights(1U << key_bits);
-    std::vector<double> squares(1U << key_bits, 1.0e-6);
-    std::vector<std::size_t> order(examples.size());
-    std::iota(order.begin(), order.end(), 0U);
-    std::mt19937 random{options.seed};
-    std::unordered_map<Key, double> gradient;
-    for (std::size_t epoch = 0; epoch < options.epochs; ++epoch) {
-        // std::shuffle is implementation-defined; keep runs portable.
-        for (std::size_t left = order.size(); left > 1U; --left) {
-            std::swap(order[left - 1U], order[random() % left]);
-        }
-        for (const auto index : order) {
-            const auto &example = examples[index];
-            if (example.gold.size() != example.sentence.size()) {
-                throw std::invalid_argument{"gold does not cover the sentence"};
-            }
-            if (std::ranges::all_of(example.gold, &std::vector<bool>::empty)) {
-                continue;
-            }
-            const auto tokens = make_views(
-                example.sentence, model.function_words_, options.lexical);
-            const auto scores = score_lattice(
-                tokens, [&](const Key key) { return weights[key]; });
-            const auto observed = expectations(scores, &example.gold, true);
-            if (!std::isfinite(observed.log_partition)) {
-                continue; // the annotation breaks a compound pair
-            }
-            const auto expected = expectations(scores, nullptr, true);
-            gradient.clear();
-            accumulate_gradient(tokens, observed, expected, gradient);
-            for (const auto &[key, raw] : gradient) {
-                const auto step = raw - options.l2 * weights[key];
-                squares[key] += step * step;
-                weights[key] +=
-                    options.learning_rate * step / std::sqrt(squares[key]);
-            }
-        }
-    }
-    model.weights_ = hashing::Weights::quantize(
-        std::span<const double>{weights}, key_bits, options.minimum_weight);
-    return model;
-}
-
-void Model::save(const std::filesystem::path &path) const {
-    std::vector<std::string> function_words(function_words_.begin(),
-                                            function_words_.end());
-    std::ranges::sort(function_words);
-    const auto [keys, weights] = weights_.pack();
-    const nlohmann::json document{
-        {"schema", model_schema},
-        {"schemaVersion", 1U},
-        {"featureVersion", feature_version},
-        {"lexical", lexical_},
-        {"provenance", provenance_},
-        {"functionWords", function_words},
-        {"keys", keys},
-        {"weights", weights},
-    };
-    std::ofstream output{path};
-    output << document << '\n';
-    if (!output) {
-        throw std::runtime_error{"cannot write CRF model: " + path.string()};
-    }
-}
-
-Model Model::load(const std::filesystem::path &path) {
-    std::ifstream input{path};
-    if (!input) {
-        throw std::runtime_error{"cannot open CRF model: " + path.string()};
-    }
-    const auto document = nlohmann::json::parse(input);
-    if (document.at("schema") != model_schema ||
-        document.at("schemaVersion") != 1U ||
-        document.at("featureVersion") != feature_version) {
-        throw std::runtime_error{"incompatible CRF model: " + path.string()};
-    }
-    Model model;
-    model.lexical_ = document.at("lexical").get<bool>();
-    model.provenance_ =
-        document.at("provenance").get<std::vector<std::string>>();
-    for (const auto &word : document.at("functionWords")) {
-        model.function_words_.insert(word.get<std::string>());
-    }
-    model.weights_ = hashing::Weights::unpack(
-        document.at("keys").get<std::vector<std::uint32_t>>(),
-        document.at("weights").get<std::vector<std::int8_t>>(), key_bits);
-    return model;
-}
-
-} // namespace parsers::crf
+} // namespace parsers::crf::detail
