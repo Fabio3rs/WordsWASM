@@ -1,5 +1,6 @@
 #pragma once
 
+#include "hashed_weights.hpp"
 #include "parser.hpp"
 
 #include <cstddef>
@@ -97,7 +98,7 @@ class Model final {
                                     std::span<const std::size_t> path) const;
 
     [[nodiscard]] std::size_t weight_count() const noexcept {
-        return keys_.size();
+        return weights_.size();
     }
     [[nodiscard]] const std::vector<std::string> &provenance() const noexcept {
         return provenance_;
@@ -107,12 +108,11 @@ class Model final {
     }
 
   private:
-    [[nodiscard]] double weight(std::uint32_t key) const noexcept;
+    Model();
 
     bool lexical_{true};
     std::unordered_set<std::string> function_words_;
-    std::vector<std::uint32_t> keys_; // sorted
-    std::vector<std::int8_t> weights_;
+    hashing::Weights weights_;
     std::vector<std::string> provenance_;
 };
 

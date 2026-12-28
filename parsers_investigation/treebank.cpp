@@ -26,6 +26,7 @@ struct Row final {
     std::string form;
     std::string lemma;
     std::string upos;
+    std::string relation; // without subtype
     Attributes features;
     Attributes misc;
 };
@@ -240,10 +241,40 @@ constexpr Names<VerbForm, 6U> verb_form_names{{
     return normalized == "que" || normalized == "ue";
 }
 
+// UD makes the predicate the head and hangs the copula from it. The parser
+// does the opposite when the copula is finite, as traditional grammars do.
+void promote_finite_copulas(std::vector<Row> &rows) {
+    constexpr std::array<std::string_view, 10> clausal{
+        "nsubj", "csubj", "advmod",    "advcl",    "mark",
+        "cc",    "obl",   "discourse", "vocative", "conj"};
+    for (auto &copula : rows) {
+        if (copula.relation != "cop" ||
+            attribute(copula.features, "VerbForm") != "Fin") {
+            continue;
+        }
+        const auto predicate = std::ranges::find(rows, copula.head, &Row::id);
+        if (predicate == rows.end()) {
+            continue;
+        }
+        for (auto &row : rows) {
+            if (row.head == predicate->id && row.id != copula.id &&
+                std::ranges::contains(clausal, row.relation)) {
+                row.head = copula.id;
+            }
+        }
+        copula.head = predicate->head;
+        copula.relation = predicate->relation;
+        predicate->head = copula.id;
+        predicate->relation = "predicative";
+    }
+}
+
 [[nodiscard]] std::vector<GoldToken> surface_tokens(const Block &block) {
     constexpr std::array<std::string_view, 4> attached{"CCONJ", "ADP", "PART",
                                                        "PUNCT"};
     std::vector<GoldToken> tokens;
+    std::vector<std::size_t> content_words;
+    std::map<std::size_t, std::size_t> token_of_word;
     const auto &rows = block.rows;
     for (std::size_t index = 0; index < rows.size();) {
         const auto &row = rows[index];
@@ -253,6 +284,7 @@ constexpr Names<VerbForm, 6U> verb_form_names{{
             const auto *content = &row;
             bool chosen{};
             for (; index < rows.size() && rows[index].id <= last; ++index) {
+                token_of_word[rows[index].id] = tokens.size();
                 if (!chosen &&
                     !std::ranges::contains(attached, rows[index].upos)) {
                     content = &rows[index];
@@ -260,6 +292,7 @@ constexpr Names<VerbForm, 6U> verb_form_names{{
                 }
             }
             tokens.push_back(gold_token(*content, surface, block));
+            content_words.push_back(content->id);
             continue;
         }
         ++index;
@@ -267,14 +300,31 @@ constexpr Names<VerbForm, 6U> verb_form_names{{
             continue;
         }
         auto surface = row.form;
+        token_of_word[row.id] = tokens.size();
+        content_words.push_back(row.id);
         // PROIEL splits "-que" without a multiword line.
         if (index < rows.size() && is_detached_enclitic(rows[index].form)) {
             surface += rows[index].form.starts_with('-')
                            ? rows[index].form.substr(1U)
                            : rows[index].form;
+            token_of_word[rows[index].id] = tokens.size();
             ++index;
         }
         tokens.push_back(gold_token(row, std::move(surface), block));
+    }
+    auto converted = rows;
+    promote_finite_copulas(converted);
+    for (std::size_t token = 0; token < tokens.size(); ++token) {
+        const auto row =
+            std::ranges::find(converted, content_words[token], &Row::id);
+        const auto head = token_of_word.find(row->head);
+        if (row->head == 0U) {
+            tokens[token].arc = {
+                .known = true, .head = std::nullopt, .label = "root"};
+        } else if (head != token_of_word.end() && head->second != token) {
+            tokens[token].arc = {
+                .known = true, .head = head->second, .label = row->relation};
+        }
     }
     return tokens;
 }
@@ -524,6 +574,8 @@ Import load_conllu(const std::filesystem::path &path) {
                 .form = std::string{columns[1]},
                 .lemma = std::string{columns[2]},
                 .upos = std::string{columns[3]},
+                .relation =
+                    std::string{columns[7].substr(0U, columns[7].find(':'))},
                 .features = parse_attributes(columns[5]),
                 .misc = parse_attributes(columns[9])});
     }

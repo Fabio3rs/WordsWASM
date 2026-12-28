@@ -39,7 +39,8 @@ Candidatos idênticos para o parser (mesmo lema, classe, flexão e regência) s�
 fundidos antes da busca.
 
 Um modelo CRF treinado localmente pode ordenar as análises (`--crf-model`) ou
-listar as leituras plausíveis de cada palavra (`parsers_crf sieve`). O treino, a
+listar as leituras plausíveis de cada palavra (`parsers_crf sieve`). Um segundo
+modelo escolhe as dependências (`--arc-model`). O treino, a
 avaliação por treebank e os limites estão em [CRF.md](CRF.md).
 
 Para listar os estados parciais rejeitados antes de construir árvores, use

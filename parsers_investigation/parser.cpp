@@ -1,5 +1,6 @@
 #include "parser.hpp"
 
+#include "arc_model.hpp"
 #include "lattice_crf.hpp"
 
 #include "words/lexeme.hpp"
@@ -79,6 +80,14 @@ constexpr double unsupported_enclitic_penalty{-4.0};
 // the model never expects merely unlikely, not impossible.
 constexpr double crf_score_weight{8.0};
 constexpr double crf_probability_floor{1.0e-6};
+// The same conversion for the arc model's log P(head | dependent) (T002).
+constexpr double arc_score_weight{8.0};
+constexpr std::string_view learned_arc_reason{"arc-model"};
+// Hand-written domains offer few roots, so trying each one is cheap and keeps
+// their many ties in a fixed order. Learned domains offer every token as root:
+// one pass with a dominating cost per root arc yields the same optimum, a best
+// tree with a single root.
+constexpr double root_arc_cost{1.0e6};
 constexpr std::uint64_t fnv1a_64_offset_basis{14'695'981'039'346'656'037ULL};
 constexpr std::uint64_t fnv1a_64_prime{1'099'511'628'211ULL};
 constexpr std::size_t fnv1a_64_bit_count{64U};
@@ -172,6 +181,8 @@ struct Lattice final {
     std::vector<Token> tokens;
     std::vector<std::vector<Candidate>> candidates;
     GrammarMode mode{GrammarMode::complete_clause};
+    // Set only with an arc model; replaces the hand-written arc domains.
+    std::shared_ptr<arcs::Scorer> arc_scorer;
 };
 
 struct CandidateRef final {
@@ -2878,11 +2889,61 @@ void add_dependency_arc(std::vector<DependencyArc> &domain,
     }
 }
 
+// Every other token may be the head: the hand-written domains below offer only
+// about three quarters of the arcs annotated in treebanks. A verbal compound is
+// the exception, because its two halves are one form.
+[[nodiscard]] std::vector<std::vector<DependencyArc>>
+build_learned_arc_domains(const Lattice &lattice,
+                          const Assignment &assignment) {
+    const auto choice = resolve(lattice, assignment);
+    const auto scores = lattice.arc_scorer->log_probabilities(assignment);
+    std::vector<std::vector<DependencyArc>> domains(choice.size());
+    for (std::size_t dependent = 0; dependent < choice.size(); ++dependent) {
+        const auto &candidate = *choice[dependent];
+        auto &domain = domains[dependent];
+        if (candidate.span_role == Candidate::SpanRole::compound_auxiliary &&
+            candidate.span_partner) {
+            add_dependency_arc(domain, dependent, candidate.span_partner, "aux",
+                               0.0, "verbal-compound-auxiliary");
+            continue;
+        }
+        domain.reserve(choice.size());
+        for (std::size_t head = 0; head <= choice.size(); ++head) {
+            if (head == dependent) {
+                continue;
+            }
+            const bool root = head == choice.size();
+            // Named after decoding: the relation does not affect the tree.
+            domain.push_back(DependencyArc{
+                .relation =
+                    Relation{.dependent = dependent,
+                             .head = root ? std::nullopt : std::optional{head},
+                             .label = {}},
+                .score = arc_score_weight * scores[dependent][head],
+                .reason = learned_arc_reason});
+        }
+    }
+    return domains;
+}
+
+void name_learned_arcs(const Lattice &lattice, const Assignment &assignment,
+                       std::vector<DependencyArc> &arcs) {
+    for (auto &arc : arcs) {
+        if (arc.reason == learned_arc_reason) {
+            arc.relation.label = lattice.arc_scorer->label(
+                assignment, arc.relation.dependent, arc.relation.head);
+        }
+    }
+}
+
 [[nodiscard]] std::vector<std::vector<DependencyArc>>
 build_dependency_arc_domains(const Lattice &lattice,
                              const RelationLattice &relations,
                              const Assignment &assignment,
                              const bool fragment) {
+    if (lattice.arc_scorer) {
+        return build_learned_arc_domains(lattice, assignment);
+    }
     const auto choice = resolve(lattice, assignment);
     std::vector<std::vector<DependencyArc>> domains(choice.size());
     std::vector<std::size_t> finite_tokens;
@@ -3267,6 +3328,12 @@ enumerate_dependency_trees(const Lattice &lattice,
     std::vector<std::optional<std::size_t>> chosen(domains.size());
     enumerate_dependency_tree_slots(assignment, domains, order, 0U, chosen, 0U,
                                     max_analyses, result);
+    if (lattice.arc_scorer) {
+        for (auto &tree : result.analyses) {
+            name_learned_arcs(lattice, assignment, tree.arcs);
+            tree.id = tree_analysis_id(assignment, tree.arcs);
+        }
+    }
     return result;
 }
 
@@ -3302,8 +3369,21 @@ struct EisnerCell final {
 decode_eisner(const Lattice &lattice, const RelationLattice &relations,
               const Assignment &assignment, const bool fragment) {
     DependencyDecoderOutput output;
-    const auto domains =
+    // See root_arc_cost: learned domains are decoded in one pass.
+    const bool single_pass = lattice.arc_scorer != nullptr;
+    auto domains =
         build_dependency_arc_domains(lattice, relations, assignment, fragment);
+    const auto charge_roots = [](std::vector<DependencyArc> &arcs,
+                                 const double cost) {
+        for (auto &arc : arcs) {
+            arc.score -= arc.relation.head ? 0.0 : cost;
+        }
+    };
+    if (single_pass) {
+        for (auto &domain : domains) {
+            charge_roots(domain, root_arc_cost);
+        }
+    }
     for (const auto &domain : domains) {
         output.arc_candidates += domain.size();
     }
@@ -3315,24 +3395,32 @@ decode_eisner(const Lattice &lattice, const RelationLattice &relations,
     }
 
     std::optional<DependencyTreeAnalysis> best;
-    for (std::size_t root_token = 0; root_token < token_count; ++root_token) {
+    const auto passes = single_pass ? 1UZ : token_count;
+    for (std::size_t root_token = 0; root_token < passes; ++root_token) {
         const auto root_arc = std::ranges::find_if(
             domains[root_token],
             [](const DependencyArc &arc) { return !arc.relation.head; });
         if (root_arc == domains[root_token].end()) {
-            continue;
+            if (!single_pass) {
+                continue;
+            }
         }
         const auto node_count = token_count + 1U;
         std::vector<std::vector<const DependencyArc *>> best_arc(
             node_count,
             std::vector<const DependencyArc *>(node_count, nullptr));
-        best_arc[0U][root_token + 1U] = &*root_arc;
+        if (!single_pass) {
+            best_arc[0U][root_token + 1U] = &*root_arc;
+        }
         for (std::size_t dependent = 0; dependent < token_count; ++dependent) {
-            if (dependent == root_token) {
+            if (!single_pass && dependent == root_token) {
                 continue;
             }
             for (const auto &arc : domains[dependent]) {
                 if (!arc.relation.head) {
+                    if (single_pass) {
+                        best_arc[0U][dependent + 1U] = &arc;
+                    }
                     continue;
                 }
                 const auto head = *arc.relation.head + 1U;
@@ -3448,10 +3536,21 @@ decode_eisner(const Lattice &lattice, const RelationLattice &relations,
         for (const auto *arc : selected) {
             arcs[arc->relation.dependent] = *arc;
         }
+        auto total = complete[0U][token_count][1U].score;
+        if (single_pass) {
+            if (std::ranges::count_if(arcs, [](const DependencyArc &arc) {
+                    return !arc.relation.head;
+                }) != 1) {
+                continue;
+            }
+            charge_roots(arcs, -root_arc_cost);
+            total += root_arc_cost;
+            name_learned_arcs(lattice, assignment, arcs);
+        }
         DependencyTreeAnalysis candidate{
             .assignment = assignment,
             .arcs = arcs,
-            .arc_score = complete[0U][token_count][1U].score,
+            .arc_score = total,
             .projective = true,
             .id = tree_analysis_id(assignment, arcs)};
         if (!best || candidate.arc_score > best->arc_score ||
@@ -3595,8 +3694,14 @@ chu_liu_edmonds(const std::size_t node_count, const std::size_t root,
 }
 
 [[nodiscard]] DependencyDecoderOutput
+decode_learned_mst(const Lattice &lattice, const Assignment &assignment);
+
+[[nodiscard]] DependencyDecoderOutput
 decode_mst(const Lattice &lattice, const RelationLattice &relations,
            const Assignment &assignment, const bool fragment) {
+    if (lattice.arc_scorer) {
+        return decode_learned_mst(lattice, assignment);
+    }
     DependencyDecoderOutput output;
     const auto domains =
         build_dependency_arc_domains(lattice, relations, assignment, fragment);
@@ -3674,6 +3779,53 @@ decode_mst(const Lattice &lattice, const RelationLattice &relations,
         }
     }
     output.tree = std::move(best);
+    return output;
+}
+
+[[nodiscard]] DependencyDecoderOutput
+decode_learned_mst(const Lattice &lattice, const Assignment &assignment) {
+    DependencyDecoderOutput output;
+    const auto domains = build_learned_arc_domains(lattice, assignment);
+    const auto root = domains.size();
+    std::vector<const DependencyArc *> originals;
+    std::vector<EdmondsEdge> edges;
+    for (const auto &domain : domains) {
+        for (const auto &arc : domain) {
+            edges.push_back(EdmondsEdge{
+                .from = arc.relation.head.value_or(root),
+                .to = arc.relation.dependent,
+                .score =
+                    arc.relation.head ? arc.score : arc.score - root_arc_cost,
+                .original = originals.size()});
+            originals.push_back(&arc);
+        }
+    }
+    output.arc_candidates = edges.size();
+    const auto selected = chu_liu_edmonds(root + 1U, root, edges, output.states,
+                                          output.cycles_contracted);
+    if (root == 0U || !selected.success || selected.originals.size() != root) {
+        return output;
+    }
+    std::vector<DependencyArc> arcs(root);
+    double score{};
+    for (const auto original : selected.originals) {
+        const auto &arc = *originals[original];
+        arcs[arc.relation.dependent] = arc;
+        score += arc.score;
+    }
+    if (std::ranges::count_if(arcs, [](const DependencyArc &arc) {
+            return !arc.relation.head;
+        }) != 1) {
+        return output;
+    }
+    name_learned_arcs(lattice, assignment, arcs);
+    const auto projective = tree_is_projective(arcs);
+    auto id = tree_analysis_id(assignment, arcs);
+    output.tree = DependencyTreeAnalysis{.assignment = assignment,
+                                         .arcs = std::move(arcs),
+                                         .arc_score = score,
+                                         .projective = projective,
+                                         .id = std::move(id)};
     return output;
 }
 
@@ -4283,7 +4435,7 @@ void populate_tree_best(Result &result, const Lattice &lattice,
     for (const auto &arc : best.arcs) {
         result.best_relations.push_back(arc.relation);
         result.score_reasons.push_back(ScoreReason{
-            .id = "T001",
+            .id = arc.reason == learned_arc_reason ? "T002" : "T001",
             .delta = arc.score,
             .detail = std::to_string(arc.relation.dependent) + "->" +
                       (arc.relation.head ? std::to_string(*arc.relation.head)
@@ -4738,11 +4890,14 @@ std::vector<Fixture> load_corpus(const std::filesystem::path &path) {
 Experiment::Experiment(const words::Engine &engine,
                        const std::uint64_t max_product,
                        const words::AnalysisOptions analysis_options,
-                       const bool record_rejections,
-                       const crf::Model *const model)
+                       const bool record_rejections, const LearnedModels models)
     : engine_{engine}, max_product_{max_product},
       analysis_options_{analysis_options},
-      record_rejections_{record_rejections}, model_{model} {}
+      record_rejections_{record_rejections}, models_{models} {
+    if (models_.arcs != nullptr && models_.morphology == nullptr) {
+        throw std::invalid_argument{"an arc model needs a CRF model"};
+    }
+}
 
 crf::Sentence crf::make_sentence(const words::Engine &engine,
                                  const std::string_view text,
@@ -4823,8 +4978,13 @@ Result Experiment::run(const Fixture &fixture, const Strategy strategy) const {
     if (contains_empty_domain && strategy != Strategy::morphology) {
         fill_unknown_tokens(lattice);
     }
-    if (model_ != nullptr && strategy != Strategy::morphology) {
-        const auto posterior = model_->infer(crf_sentence(lattice));
+    if (models_.morphology != nullptr && strategy != Strategy::morphology) {
+        auto sentence = crf_sentence(lattice);
+        const auto posterior = models_.morphology->infer(sentence);
+        if (models_.arcs != nullptr) {
+            lattice.arc_scorer = std::make_shared<arcs::Scorer>(
+                *models_.arcs, std::move(sentence), posterior.best);
+        }
         for (std::size_t token = 0; token < lattice.candidates.size();
              ++token) {
             for (auto &candidate : lattice.candidates[token]) {
@@ -5122,8 +5282,10 @@ Result Experiment::run(const Fixture &fixture, const Strategy strategy) const {
         }
         std::ranges::sort(result.tree_analysis_ids);
         result.tree_set_digest = survivor_digest(result.tree_analysis_ids);
-        if (result.projected_trees_in_search !=
-            result.projected_trees_checked) {
+        // The projection names relations by the hand-written rules, so its
+        // trees are comparable only with hand-written domains.
+        if (!lattice.arc_scorer && result.projected_trees_in_search !=
+                                       result.projected_trees_checked) {
             result.diagnostics.push_back(
                 "deterministic-projection-not-in-tree-search");
         }

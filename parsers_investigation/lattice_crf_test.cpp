@@ -1,3 +1,4 @@
+#include "arc_model.hpp"
 #include "lattice_crf.hpp"
 #include "treebank.hpp"
 
@@ -206,6 +207,11 @@ void test_treebank() {
     require(sentence.id == "a" && sentence.source == "Test, book 1" &&
                 sentence.text == "In urbe manetque",
             "surface text was not rebuilt");
+    const auto &preposition_arc = sentence.tokens[0].arc;
+    require(preposition_arc.known && preposition_arc.head == 1U &&
+                preposition_arc.label == "case" &&
+                sentence.tokens[2].arc.known && !sentence.tokens[2].arc.head,
+            "heads were not mapped to surface tokens");
     require(treebank::align(sentence.tokens[0],
                             std::vector{preposition("in", accusative),
                                         preposition("in", ablative)}) ==
@@ -229,6 +235,89 @@ void test_treebank() {
             "a missing reading must not be graded");
 }
 
+// UD: bonus -> root, est -cop-> bonus, Petrus -nsubj-> bonus.
+void test_copula() {
+    const auto path = std::filesystem::temp_directory_path() /
+                      "wordswasm-lattice-crf-copula.conllu";
+    {
+        std::ofstream output{path};
+        output << "1\tPetrus\tPetrus\tPROPN\t_\t_\t3\tnsubj\t_\t_\n"
+                  "2\test\tsum\tAUX\t_\tVerbForm=Fin\t3\tcop\t_\t_\n"
+                  "3\tbonus\tbonus\tADJ\t_\t_\t0\troot\t_\t_\n\n";
+    }
+    const auto imported = treebank::load_conllu(path);
+    std::filesystem::remove(path);
+    const auto &tokens = imported.sentences.at(0).tokens;
+    require(tokens[0].arc.head == 1U && tokens[0].arc.label == "nsubj" &&
+                !tokens[1].arc.head && tokens[1].arc.label == "root" &&
+                tokens[2].arc.head == 1U &&
+                tokens[2].arc.label == "predicative",
+            "finite copula was not promoted");
+}
+
+void test_arcs() {
+    namespace arcs = parsers::arcs;
+    using enum words::GrammaticalCase;
+    std::vector<arcs::Example> data;
+    const auto clause = [](const std::string_view subject,
+                           const std::string_view object) {
+        return arcs::Example{
+            .sentence = {{.form = std::string{subject},
+                          .candidates = {noun(subject, nominative),
+                                         noun(subject, ablative)}},
+                         {.form = std::string{object},
+                          .candidates = {noun(object, accusative)}},
+                         {.form = "amat",
+                          .candidates = {verb("amo",
+                                              words::Mood::indicative)}}},
+            .choice = {0U, 0U, 0U},
+            .gold = {{.known = true, .head = 2U, .label = "nsubj"},
+                     {.known = true, .head = 2U, .label = "obj"},
+                     {.known = true, .head = std::nullopt, .label = "root"}}};
+    };
+    for (const auto *name : {"puella", "aquila", "regina", "nauta"}) {
+        data.push_back(clause(name, "rosa"));
+        data.push_back(clause("rosa", name));
+    }
+    auto options = arcs::TrainingOptions{};
+    options.epochs = 10U;
+    const auto model = arcs::Model::train(data, options);
+    const auto path = std::filesystem::temp_directory_path() /
+                      "wordswasm-arc-model-test.json";
+    model.save(path);
+    const auto loaded = arcs::Model::load(path);
+    std::filesystem::remove(path);
+    require(loaded.weight_count() == model.weight_count(),
+            "arc model did not survive a round trip");
+
+    const auto unseen = clause("silua", "terra"); // unseen lemmas
+    arcs::Scorer scorer{loaded, unseen.sentence, unseen.choice};
+    const auto rows = scorer.log_probabilities(unseen.choice);
+    for (std::size_t token = 0; token < rows.size(); ++token) {
+        double total{};
+        for (const auto value : rows[token]) {
+            total += std::exp(value);
+        }
+        require(near(total, 1.0) && !std::isfinite(rows[token][token]),
+                "head distribution is not normalized");
+        const auto best = static_cast<std::size_t>(std::ranges::distance(
+            rows[token].begin(), std::ranges::max_element(rows[token])));
+        require(best == unseen.gold[token].head.value_or(rows.size()),
+                "wrong head for an unseen noun");
+        require(scorer.label(unseen.choice, token, unseen.gold[token].head) ==
+                    unseen.gold[token].label,
+                "wrong relation for an unseen noun");
+    }
+    // Cached scores must not leak between assignments.
+    const std::vector other{1UZ, 0UZ, 0UZ};
+    const auto changed = scorer.log_probabilities(other);
+    arcs::Scorer fresh{loaded, unseen.sentence, unseen.choice};
+    require(changed == fresh.log_probabilities(other) &&
+                rows == scorer.log_probabilities(unseen.choice) &&
+                changed != rows,
+            "arc cache mixed two assignments");
+}
+
 } // namespace
 
 int main() try {
@@ -237,6 +326,8 @@ int main() try {
     test_model();
     test_compounds();
     test_treebank();
+    test_copula();
+    test_arcs();
     std::cout << "lattice-crf-test: passed\n";
     return 0;
 } catch (const std::exception &error) {

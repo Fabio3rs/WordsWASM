@@ -21,13 +21,15 @@
 namespace parsers::crf {
 namespace {
 
+using hashing::code;
+using hashing::combine;
+using hashing::text_hash;
+
 using Key = std::uint32_t;
 using Keys = std::vector<Key>;
 using Matrix = std::vector<std::vector<double>>;
 
 constexpr std::uint32_t key_bits{22U};
-constexpr double weight_step{0.05};
-constexpr double weight_limit{127.0};
 constexpr double impossible{-std::numeric_limits<double>::infinity()};
 constexpr std::string_view model_schema{"words-lattice-crf"};
 // Bump whenever a feature template changes: old weights become meaningless.
@@ -79,43 +81,6 @@ enum class Feature : std::uint8_t {
     pair_tags,
     pair_case_person,
 };
-
-[[nodiscard]] constexpr std::uint64_t mix(std::uint64_t value) noexcept {
-    value ^= value >> 30U;
-    value *= 0xbf58476d1ce4e5b9ULL;
-    value ^= value >> 27U;
-    value *= 0x94d049bb133111ebULL;
-    return value ^ (value >> 31U);
-}
-
-[[nodiscard]] constexpr std::uint64_t
-combine(const std::initializer_list<std::uint64_t> values) noexcept {
-    std::uint64_t hash{0x9e3779b97f4a7c15ULL};
-    for (const auto value : values) {
-        hash = mix(hash ^ (value + 0x9e3779b97f4a7c15ULL));
-    }
-    return hash;
-}
-
-[[nodiscard]] constexpr std::uint64_t
-text_hash(const std::string_view text) noexcept {
-    std::uint64_t hash{text.size()};
-    for (const char character : text) {
-        hash = mix(hash ^ static_cast<unsigned char>(character));
-    }
-    return hash;
-}
-
-template <typename T>
-    requires std::is_enum_v<T>
-[[nodiscard]] constexpr std::uint64_t code(const T value) noexcept {
-    return static_cast<std::uint64_t>(std::to_underlying(value));
-}
-
-template <std::integral T>
-[[nodiscard]] constexpr std::uint64_t code(const T value) noexcept {
-    return static_cast<std::uint64_t>(value);
-}
 
 template <typename... Values>
 [[nodiscard]] Key feature(const Feature name, const Values... values) noexcept {
@@ -788,20 +753,12 @@ std::string describe(const Candidate &candidate) {
     return result + ')';
 }
 
-double Model::weight(const std::uint32_t key) const noexcept {
-    const auto found = std::ranges::lower_bound(keys_, key);
-    if (found == keys_.end() || *found != key) {
-        return 0.0;
-    }
-    const auto index =
-        static_cast<std::size_t>(std::ranges::distance(keys_.begin(), found));
-    return weight_step * static_cast<double>(weights_[index]);
-}
+Model::Model() : weights_{key_bits} {}
 
 Posterior Model::infer(const Sentence &sentence) const {
     const auto tokens = make_views(sentence, function_words_, lexical_);
     const auto scores =
-        score_lattice(tokens, [this](const Key key) { return weight(key); });
+        score_lattice(tokens, [this](const Key key) { return weights_[key]; });
     auto computed = expectations(scores, nullptr, false);
     if (!sentence.empty() && !std::isfinite(computed.log_partition)) {
         throw std::invalid_argument{"CRF lattice has no coupled path"};
@@ -813,7 +770,7 @@ double Model::path_score(const Sentence &sentence,
                          const std::span<const std::size_t> path) const {
     const auto tokens = make_views(sentence, function_words_, lexical_);
     const auto scores =
-        score_lattice(tokens, [this](const Key key) { return weight(key); });
+        score_lattice(tokens, [this](const Key key) { return weights_[key]; });
     double total{};
     for (std::size_t token = 0; token < tokens.size(); ++token) {
         total += scores.nodes[token].at(path[token]);
@@ -869,18 +826,8 @@ Model Model::train(const std::span<const Example> examples,
             }
         }
     }
-    for (std::size_t key = 0; key < weights.size(); ++key) {
-        if (std::abs(weights[key]) < options.minimum_weight) {
-            continue;
-        }
-        const auto quantized =
-            std::clamp(std::round(weights[key] / weight_step), -weight_limit,
-                       weight_limit);
-        if (std::abs(quantized) >= 1.0) {
-            model.keys_.push_back(static_cast<Key>(key));
-            model.weights_.push_back(static_cast<std::int8_t>(quantized));
-        }
-    }
+    model.weights_ = hashing::Weights::quantize(
+        std::span<const double>{weights}, key_bits, options.minimum_weight);
     return model;
 }
 
@@ -888,6 +835,7 @@ void Model::save(const std::filesystem::path &path) const {
     std::vector<std::string> function_words(function_words_.begin(),
                                             function_words_.end());
     std::ranges::sort(function_words);
+    const auto [keys, weights] = weights_.pack();
     const nlohmann::json document{
         {"schema", model_schema},
         {"schemaVersion", 1U},
@@ -895,8 +843,8 @@ void Model::save(const std::filesystem::path &path) const {
         {"lexical", lexical_},
         {"provenance", provenance_},
         {"functionWords", function_words},
-        {"keys", keys_},
-        {"weights", weights_},
+        {"keys", keys},
+        {"weights", weights},
     };
     std::ofstream output{path};
     output << document << '\n';
@@ -923,12 +871,9 @@ Model Model::load(const std::filesystem::path &path) {
     for (const auto &word : document.at("functionWords")) {
         model.function_words_.insert(word.get<std::string>());
     }
-    model.keys_ = document.at("keys").get<std::vector<std::uint32_t>>();
-    model.weights_ = document.at("weights").get<std::vector<std::int8_t>>();
-    if (model.keys_.size() != model.weights_.size() ||
-        !std::ranges::is_sorted(model.keys_)) {
-        throw std::runtime_error{"corrupt CRF model: " + path.string()};
-    }
+    model.weights_ = hashing::Weights::unpack(
+        document.at("keys").get<std::vector<std::uint32_t>>(),
+        document.at("weights").get<std::vector<std::int8_t>>(), key_bits);
     return model;
 }
 

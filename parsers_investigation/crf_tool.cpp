@@ -1,3 +1,4 @@
+#include "arc_model.hpp"
 #include "lattice_crf.hpp"
 #include "treebank.hpp"
 
@@ -39,15 +40,16 @@ constexpr std::string_view usage{
     R"(usage:
   parsers_crf train    --model OUT --conllu FILE [--conllu FILE ...]
                        [--exclude FILE ...] [--grammar-only] [--epochs N]
-                       [--limit N]
+                       [--limit N] [--arcs OUT]
   parsers_crf evaluate --model FILE --conllu FILE [--conllu FILE ...]
-                       [--pipeline] [--by-source] [--limit N]
+                       [--arcs FILE] [--pipeline] [--by-source] [--limit N]
   parsers_crf sieve    --model FILE --text 'Latin text' [--keep RATIO]
 
 common options: --database FILE  --dataset-id ID  --jobs N
   --exclude       drop training sentences that also occur in FILE
   --grammar-only  no lemma or word-form features (smaller, more portable)
   --limit         deterministic random sample of N sentences
+  --arcs          dependency arc model, trained and used on top of the CRF
   --pipeline      also run dependency-mst with and without the model
   --keep          drop candidates below RATIO x the token's best (0.01)
 )"};
@@ -57,6 +59,7 @@ struct Options final {
     std::filesystem::path database{PARSERS_INVESTIGATION_WWDB_PATH};
     std::string dataset_id{PARSERS_INVESTIGATION_DATASET_ID};
     std::filesystem::path model;
+    std::filesystem::path arcs;
     std::vector<std::filesystem::path> treebanks;
     std::vector<std::filesystem::path> excluded;
     std::string text;
@@ -104,6 +107,8 @@ template <typename T>
             options.dataset_id = value();
         } else if (name == "--model") {
             options.model = value();
+        } else if (name == "--arcs") {
+            options.arcs = value();
         } else if (name == "--conllu") {
             options.treebanks.emplace_back(value());
         } else if (name == "--exclude") {
@@ -272,6 +277,35 @@ struct Sieve final {
     std::uint64_t whole{};
 };
 
+struct Parse final {
+    std::vector<std::size_t> choice;
+    std::vector<parsers::Relation> relations;
+};
+
+// Counts every token with an annotated head, whether or not its reading is in
+// the lattice. A sentence without a tree gets no credit.
+struct Attachment final {
+    std::uint64_t total{};
+    std::uint64_t head{};
+    std::uint64_t labelled{};
+
+    void add(const GoldSentence &gold, const Parse &parse) {
+        for (std::size_t token = 0; token < gold.tokens.size(); ++token) {
+            const auto &arc = gold.tokens[token].arc;
+            if (!arc.known) {
+                continue;
+            }
+            ++total;
+            const auto found = std::ranges::find(parse.relations, token,
+                                                 &parsers::Relation::dependent);
+            if (found != parse.relations.end() && found->head == arc.head) {
+                ++head;
+                labelled += found->label == arc.label ? 1U : 0U;
+            }
+        }
+    }
+};
+
 struct Report final {
     std::uint64_t tokens{};
     std::uint64_t graded{};
@@ -279,14 +313,14 @@ struct Report final {
     std::uint64_t complete{};
     std::uint64_t candidates{};
     std::map<std::string, Accuracy> systems;
+    std::map<std::string, Attachment> trees;
     std::array<Sieve, 4> sieves{
         {{.ratio = 0.001}, {.ratio = 0.01}, {.ratio = 0.03}, {.ratio = 0.1}}};
 };
 
 struct Prediction final {
     parsers::crf::Posterior posterior;
-    std::vector<std::size_t> parser_manual;
-    std::vector<std::size_t> parser_crf;
+    std::map<std::string, Parse> parses; // by system name
 };
 
 [[nodiscard]] double percent(const std::uint64_t part,
@@ -309,24 +343,22 @@ manual_choice(const parsers::crf::Sentence &sentence) {
 }
 
 void add_to_report(Report &report, const Example &example,
-                   const Prediction &prediction, const bool pipeline) {
+                   const Prediction &prediction, const GoldSentence &gold) {
     const bool complete =
         std::ranges::none_of(example.gold, &std::vector<bool>::empty);
     ++report.sentences;
     report.complete += complete ? 1U : 0U;
     report.tokens += example.gold.size();
     report.graded += static_cast<std::uint64_t>(
-        std::ranges::count_if(example.gold, [](const std::vector<bool> &gold) {
-            return !gold.empty();
+        std::ranges::count_if(example.gold, [](const std::vector<bool> &row) {
+            return !row.empty();
         }));
     report.systems["1 frequency only"].add(
         example, manual_choice(example.sentence), complete);
     report.systems["2 crf"].add(example, prediction.posterior.best, complete);
-    if (pipeline) {
-        report.systems["3 parser"].add(example, prediction.parser_manual,
-                                       complete);
-        report.systems["4 parser + crf"].add(example, prediction.parser_crf,
-                                             complete);
+    for (const auto &[system, parse] : prediction.parses) {
+        report.systems[system].add(example, parse.choice, complete);
+        report.trees[system].add(gold, parse);
     }
     for (const auto &token : example.sentence) {
         report.candidates += token.candidates.size();
@@ -365,6 +397,12 @@ void print_report(const std::string_view name, const Report &report) {
             system.substr(2U), percent(accuracy.correct, report.graded),
             percent(accuracy.whole, report.complete));
     }
+    for (const auto &[parser, attachment] : report.trees) {
+        std::cout << std::format(
+            "  {:<18} UAS    {:5.1f}%  LAS             {:5.1f}%\n",
+            parser.substr(2U), percent(attachment.head, attachment.total),
+            percent(attachment.labelled, attachment.total));
+    }
     const auto per_token = [&](const std::uint64_t count) {
         return static_cast<double>(count) /
                static_cast<double>(std::max<std::uint64_t>(1U, report.tokens));
@@ -381,19 +419,46 @@ void print_report(const std::string_view name, const Report &report) {
     }
 }
 
+// The arc model learns on the CRF's own readings, as it will find them in use.
+// Gold readings and cross-validated ones scored the same on development data.
+[[nodiscard]] std::vector<parsers::arcs::Example>
+build_arc_examples(const Model &model, const std::vector<GoldSentence> &gold,
+                   std::vector<Example> examples, const std::size_t jobs) {
+    std::vector<parsers::arcs::Example> result(examples.size());
+    parallel_for(examples.size(), jobs, [&](const std::size_t index) {
+        auto &target = result[index];
+        target.sentence = std::move(examples[index].sentence);
+        target.choice = model.infer(target.sentence).best;
+        for (const auto &token : gold[index].tokens) {
+            target.gold.push_back(token.arc);
+        }
+    });
+    return result;
+}
+
 void train(const Options &options, const words::Engine &engine) {
     const auto gold = load_gold(options);
-    const auto examples = build_examples(engine, gold, options.jobs);
+    auto examples = build_examples(engine, gold, options.jobs);
     auto model = Model::train(examples, options.training);
     std::vector<std::string> provenance;
     for (const auto &path : options.treebanks) {
         provenance.push_back(path.filename().string());
     }
-    model.set_provenance(std::move(provenance));
+    model.set_provenance(provenance);
     model.save(options.model);
     std::cout << std::format("trained on {} sentences: {} weights -> {}\n",
                              examples.size(), model.weight_count(),
                              options.model.string());
+    if (options.arcs.empty()) {
+        return;
+    }
+    const auto arc_examples =
+        build_arc_examples(model, gold, std::move(examples), options.jobs);
+    auto arc_model = parsers::arcs::Model::train(arc_examples, {});
+    arc_model.set_provenance(std::move(provenance));
+    arc_model.save(options.arcs);
+    std::cout << std::format("arc model: {} weights -> {}\n",
+                             arc_model.weight_count(), options.arcs.string());
 }
 
 void evaluate(const Options &options, const words::Engine &engine) {
@@ -401,38 +466,48 @@ void evaluate(const Options &options, const words::Engine &engine) {
     const auto gold = load_gold(options);
     const auto examples = build_examples(engine, gold, options.jobs);
     constexpr std::uint64_t beam_width{512U};
-    const parsers::Experiment manual{engine, beam_width};
-    const parsers::Experiment learned{engine, beam_width, {}, false, &model};
+    std::optional<parsers::arcs::Model> arc_model;
+    if (!options.arcs.empty()) {
+        arc_model = parsers::arcs::Model::load(options.arcs);
+    }
+    std::vector<std::pair<std::string, parsers::LearnedModels>> systems;
+    if (options.pipeline) {
+        systems.emplace_back("3 parser", parsers::LearnedModels{});
+        systems.emplace_back(
+            "4 parser + crf",
+            parsers::LearnedModels{.morphology = &model, .arcs = nullptr});
+    }
+    if (arc_model) {
+        systems.emplace_back(
+            "5 parser+crf+arcs",
+            parsers::LearnedModels{.morphology = &model, .arcs = &*arc_model});
+    }
     std::vector<Prediction> predictions(gold.size());
     parallel_for(gold.size(), options.jobs, [&](const std::size_t index) {
         auto &prediction = predictions[index];
         prediction.posterior = model.infer(examples[index].sentence);
-        if (!options.pipeline) {
-            return;
-        }
-        const auto parse = [&](const parsers::Experiment &experiment) {
+        for (const auto &[name, models] : systems) {
+            const parsers::Experiment experiment{
+                engine, beam_width, {}, false, models};
             parsers::Fixture fixture;
             fixture.id = "ad-hoc"; // enables the beam
             fixture.text = gold[index].text;
-            const auto result =
+            auto result =
                 experiment.run(fixture, parsers::Strategy::dependency_mst);
-            std::vector<std::size_t> choice;
+            auto &parse = prediction.parses[name];
             for (const auto &analysis : result.best_analysis) {
-                choice.push_back(analysis.candidate);
+                parse.choice.push_back(analysis.candidate);
             }
-            return choice;
-        };
-        prediction.parser_manual = parse(manual);
-        prediction.parser_crf = parse(learned);
+            parse.relations = std::move(result.best_relations);
+        }
     });
     Report total;
     std::map<std::string, Report> by_source;
     for (std::size_t index = 0; index < gold.size(); ++index) {
-        add_to_report(total, examples[index], predictions[index],
-                      options.pipeline);
+        add_to_report(total, examples[index], predictions[index], gold[index]);
         if (options.by_source) {
             add_to_report(by_source[gold[index].source], examples[index],
-                          predictions[index], options.pipeline);
+                          predictions[index], gold[index]);
         }
     }
     print_report("all", total);

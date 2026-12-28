@@ -1,5 +1,6 @@
 #pragma once
 
+#include "arc_model.hpp"
 #include "lattice_crf.hpp"
 
 #include <cstddef>
@@ -40,6 +41,10 @@ struct GoldToken final {
     std::optional<words::Voice> voice;
     std::optional<words::Mood> mood;
     std::optional<words::Person> person;
+    // Head in token positions, under the parser's convention: a finite copula
+    // heads its clause and the predicate depends on it as "predicative".
+    // Unknown when UD attaches the token to punctuation.
+    arcs::GoldArc arc;
 };
 
 struct GoldSentence final {

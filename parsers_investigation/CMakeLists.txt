@@ -56,6 +56,7 @@ find_package(Threads REQUIRED)
 add_library(parsers_investigation_lib STATIC
     parser.cpp
     lattice_crf.cpp
+    arc_model.cpp
     treebank.cpp
 )
 target_link_libraries(parsers_investigation_lib PUBLIC

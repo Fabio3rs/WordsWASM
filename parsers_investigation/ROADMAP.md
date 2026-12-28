@@ -520,6 +520,7 @@ são as preferências S016 e S017. H007 continua identificando a relação candi
 | S016 | Penalidade: oração completa sem predicado finito. |
 | S017 | Penalidade: `-que` sem membro anterior compatível. |
 | S018 | Log da probabilidade marginal do CRF; só existe com `--crf-model` ([CRF.md](CRF.md)). |
+| T002 | Log de `P(núcleo \| dependente)`; substitui T001 e os domínios manuais de arcos com `--arc-model`. |
 
 Os pesos iniciais são experimentais. Antes de introduzir beam search, o
 executor deve conseguir enumerar todos os sobreviventes das microfixtures.

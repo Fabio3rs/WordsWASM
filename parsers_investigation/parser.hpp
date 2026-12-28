@@ -18,6 +18,9 @@ namespace parsers {
 namespace crf {
 class Model;
 }
+namespace arcs {
+class Model;
+}
 
 enum class Strategy {
     morphology,
@@ -389,13 +392,19 @@ dependency_tree_view(const Result &result,
 [[nodiscard]] std::vector<Fixture>
 load_corpus(const std::filesystem::path &path);
 
+// Optional models trained outside the repository. The arc model reads the
+// words around an arc through the CRF, so it needs both.
+struct LearnedModels final {
+    const crf::Model *morphology{};
+    const arcs::Model *arcs{};
+};
+
 class Experiment final {
   public:
     Experiment(const words::Engine &engine WORDS_LIFETIMEBOUND,
                std::uint64_t max_product,
                words::AnalysisOptions analysis_options = {},
-               bool record_rejections = false,
-               const crf::Model *model = nullptr);
+               bool record_rejections = false, LearnedModels models = {});
 
     [[nodiscard]] Result run(const Fixture &fixture, Strategy strategy) const;
     [[nodiscard]] bool self_test(const std::vector<Fixture> &fixtures,
@@ -406,7 +415,7 @@ class Experiment final {
     std::uint64_t max_product_{};
     words::AnalysisOptions analysis_options_{};
     bool record_rejections_{};
-    const crf::Model *model_{};
+    LearnedModels models_{};
 };
 
 [[nodiscard]] std::string to_json(const Result &result,

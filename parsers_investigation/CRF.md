@@ -50,12 +50,12 @@ no treino.
 | Parser manual | 72,7% | 66,9% | 69,9% |
 | CRF sem léxico | 91,1% | 85,6% | 93,6% |
 | CRF | 93,1% | 86,6% | 94,8% |
-| Parser + CRF | 92,9% | 86,9% | 94,2% |
+| Parser + CRF | 93,2% | 86,9% | 94,5% |
 
 | Frase inteira certa | PROIEL | Perseus | ITTB |
 |---|---:|---:|---:|
 | Parser manual | 23,5% | 15,6% | 10,3% |
-| Parser + CRF | 60,3% | 39,5% | 58,5% |
+| Parser + CRF | 61,7% | 39,5% | 59,8% |
 
 Peneira com `--keep 0.01` (descarta leituras cem vezes menos prováveis que a
 melhor da palavra):
@@ -76,13 +76,60 @@ melhor da palavra):
   honesta para texto novo; Propércio, o pior caso, fica em 79,6%.
 - O modelo só ordena (S018). Quem elimina continua sendo a gramática, e o conjunto
   de análises aceitas é o mesmo com ou sem ele. A peneira é uma saída à parte.
-- As árvores melhoram pouco: ver o UAS abaixo. Os scores de arco
-  continuam manuais.
+- Com o CRF sozinho, as árvores melhoram pouco: os scores de arco continuam
+  manuais. O modelo de arcos abaixo trata disso.
 
-UAS aproximado em 400 frases por corpus, com cópula invertida para o esquema do
-parser. A medida serve para comparar as duas linhas, não com outros parsers.
+## Modelo de arcos
 
-| UAS | PROIEL | Perseus | ITTB |
+As regras manuais ofereciam só 71% a 74% dos arcos anotados nos treebanks: um
+advérbio só podia ligar-se ao predicado, uma conjunção só à palavra seguinte.
+Nenhum score passaria desse teto. Com `--arc-model`, toda palavra pode ser núcleo
+de qualquer outra, e um modelo log-linear estima `P(núcleo | dependente)` a partir
+de classe, caso, concordância, lemas, distância, palavras intermediárias,
+preposição e conjunção da oração. Um segundo classificador nomeia a relação. A
+única regra dura é o par do composto verbal, que é uma forma só.
+
+A árvore continua sendo escolhida pelos decodificadores MST e Eisner, agora numa
+passada com raiz única. Em 662 frases de até cinco palavras (30.660 atribuições),
+ambos coincidiram com a enumeração exaustiva.
+
+```sh
+# --arcs treina o segundo modelo sobre as leituras do CRF: cerca de 1 min.
+$CRF train --model build/latin-crf.json --arcs build/latin-arcs.json \
+  --conllu la_proiel-ud-train.conllu --conllu la_ittb-ud-train.conllu \
+  --exclude la_proiel-ud-test.conllu --exclude la_perseus-ud-test.conllu
+
+$CRF evaluate --model build/latin-crf.json --arcs build/latin-arcs.json \
+  --pipeline --conllu la_proiel-ud-test.conllu
+
+build/parsers/parsers_investigation/parsers_investigation \
+  --crf-model build/latin-crf.json --arc-model build/latin-arcs.json \
+  --text 'Puella in silva rosam videt'
+```
+
+Conjuntos de teste completos, mesmo treino da tabela anterior:
+
+| Núcleo certo (UAS) | PROIEL | Perseus | ITTB |
 |---|---:|---:|---:|
-| Parser manual | 43,8% | 41,7% | 41,2% |
-| Parser + CRF | 50,3% | 48,2% | 46,1% |
+| Parser manual | 42,1% | 41,8% | 40,4% |
+| Parser + CRF | 47,3% | 47,9% | 47,0% |
+| Parser + CRF + arcos | 78,5% | 71,5% | 83,8% |
+
+| Núcleo e relação certos (LAS) | PROIEL | Perseus | ITTB |
+|---|---:|---:|---:|
+| Parser + CRF + arcos | 71,5% | 61,5% | 77,3% |
+
+A morfologia não muda de forma relevante com o modelo de arcos (até 0,2 ponto).
+
+Limites:
+
+- Os números não são comparáveis aos de parsers UD publicados: o texto é medido
+  sem pontuação, só em frases de 2 a 40 palavras, e com a cópula finita como
+  núcleo, que é a convenção deste parser.
+- Em poesia o acerto cai: 64,8% em Propércio e 59,2% em Ovídio (Perseus).
+- As relações seguem os treebanks, sem subtipo. Eles quase não usam `obl:cmp` nem
+  `iobj`; por isso cinco fixtures com essas relações deixam de reconhecer a árvore
+  gold quando o modelo está ativo.
+- O modelo ocupa 33 MB em disco e cerca de 200 MB de memória, e acrescenta meio
+  segundo de carga.
+- `dependency-projection` e a busca de anexação continuam com as regras manuais.

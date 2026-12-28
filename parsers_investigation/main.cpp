@@ -1,3 +1,4 @@
+#include "arc_model.hpp"
 #include "lattice_crf.hpp"
 #include "parser.hpp"
 
@@ -39,6 +40,7 @@ struct Options final {
     std::filesystem::path corpus{PARSERS_INVESTIGATION_CORPUS_PATH};
     std::string dataset_id{PARSERS_INVESTIGATION_DATASET_ID};
     std::optional<std::filesystem::path> crf_model;
+    std::optional<std::filesystem::path> arc_model;
     std::optional<std::string> text;
     std::optional<parsers::Strategy> strategy;
     bool corpus_explicit{};
@@ -99,6 +101,12 @@ parse_options(const int argc, char *const argv[]) {
                 return std::unexpected(std::move(value.error()));
             }
             options.crf_model = *value;
+        } else if (argument == "--arc-model") {
+            auto value = require_value();
+            if (!value) {
+                return std::unexpected(std::move(value.error()));
+            }
+            options.arc_model = *value;
         } else if (argument == "--corpus") {
             auto value = require_value();
             if (!value) {
@@ -202,6 +210,9 @@ parse_options(const int argc, char *const argv[]) {
     if (options.text && options.self_test) {
         return std::unexpected("--text and --self-test cannot be combined");
     }
+    if (options.arc_model && !options.crf_model) {
+        return std::unexpected("--arc-model requires --crf-model");
+    }
     if (options.fragment && !options.text) {
         return std::unexpected("--fragment is only valid with --text");
     }
@@ -236,6 +247,8 @@ void usage(std::ostream &output) {
            "  --database FILE           load another full or search WWDB\n"
            "  --crf-model FILE          rank with a model trained by "
            "parsers_crf\n"
+           "  --arc-model FILE          score dependency arcs with a trained "
+           "model; needs --crf-model\n"
            "  --dataset-id ID           dataset identifier for the WWDB\n"
            "  --max-product N           exact-enumeration safety budget\n"
            "  --orthography MODE        disabled, classical-only, or "
@@ -421,9 +434,15 @@ int main(const int argc, char *argv[]) try {
     if (options->crf_model) {
         model = parsers::crf::Model::load(*options->crf_model);
     }
+    std::optional<parsers::arcs::Model> arc_model;
+    if (options->arc_model) {
+        arc_model = parsers::arcs::Model::load(*options->arc_model);
+    }
     const parsers::Experiment experiment{
         **engine, options->max_product, options->analysis_options,
-        options->include_rejections, model ? &*model : nullptr};
+        options->include_rejections,
+        parsers::LearnedModels{.morphology = model ? &*model : nullptr,
+                               .arcs = arc_model ? &*arc_model : nullptr}};
     std::vector<parsers::Fixture> fixtures;
     if (options->text) {
         if (options->corpus_explicit) {
