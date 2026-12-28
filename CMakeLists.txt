@@ -329,6 +329,12 @@ if(WORDS_BUILD_MODULE)
         message(FATAL_ERROR
             "WORDS_BUILD_MODULE requires CMake 3.28+ and Ninja or Visual Studio"
         )
+    elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
+           CMAKE_CXX_COMPILER_VERSION VERSION_LESS 15)
+        message(WARNING
+            "GCC 14 module support is fragile; prefer GCC 15+ or Clang for "
+            "WORDS_BUILD_MODULE"
+        )
     endif()
     add_library(words_module STATIC)
     add_library(wordswasm::module ALIAS words_module)
@@ -537,7 +543,17 @@ else()
 
     if(PROJECT_IS_TOP_LEVEL)
         add_subdirectory(tools)
-        add_subdirectory(parsers_investigation)
+        # Only this research tree needs Boost; do not make the SDK require it.
+        include(CheckIncludeFileCXX)
+        check_include_file_cxx(boost/multiprecision/cpp_int.hpp
+            WORDS_HAS_BOOST_MULTIPRECISION)
+        if(WORDS_HAS_BOOST_MULTIPRECISION)
+            add_subdirectory(parsers_investigation)
+        else()
+            message(STATUS
+                "Boost.Multiprecision not found; skipping parsers_investigation"
+            )
+        endif()
     endif()
 endif()
 

@@ -408,13 +408,15 @@ workflow verifies these properties before publishing each binary.
 `cmake --install` installs `words_cli`, the static libraries, the public
 headers, a CMake package, `wordswasm.pc`, and the C++ module interface.
 `WORDS_BUILD_MODULE=ON` also builds the module for CMake consumers; it needs
-CMake 3.28 or newer with Ninja or Visual Studio, and `clang-scan-deps` when
-using Clang.
+CMake 3.28 or newer with Ninja or Visual Studio, and either GCC 15+ or
+Clang 19+ with `clang-scan-deps`. GCC 14 also builds it, but its module support
+is fragile; prefer the headers there.
 
 ```sh
 cmake -S . -B build/sdk -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_CXX_COMPILER=g++-14 \
+  -DCMAKE_C_COMPILER=gcc-15 \
+  -DCMAKE_CXX_COMPILER=g++-15 \
   -DWORDS_BUILD_MODULE=ON \
   -DENABLE_TESTS=OFF
 cmake --build build/sdk -j"$(nproc)"
@@ -473,7 +475,7 @@ Other build systems can use pkg-config, with the installed `.pc` directory in
 `PKG_CONFIG_PATH`. The same metadata lets `cxx_execute` find `import words;`:
 
 ```sh
-g++-14 -std=c++23 app.cpp $(pkg-config --cflags --libs wordswasm)
+g++-15 -std=c++23 app.cpp $(pkg-config --cflags --libs wordswasm)
 ```
 
 This form uses the headers. `pkg-config --variable=cxx_module_words wordswasm`

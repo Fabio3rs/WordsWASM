@@ -45,7 +45,6 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=gcc-14 \
             -DCMAKE_CXX_COMPILER=g++-14 \
-            -DWORDS_BUILD_MODULE=ON \
             -DENABLE_SANITIZERS=OFF
 
       - name: Build the native engine and WWDB packer
@@ -80,9 +79,34 @@ jobs:
           if-no-files-found: error
 
   cpp-package:
-    name: C++ package (Clang 19)
+    name: C++ package (${{ matrix.name }})
     needs: native
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: GCC 15
+            runner: ubuntu-26.04
+            c_compiler: gcc-15
+            cxx_compiler: g++-15
+            packages: g++-15
+          - name: GCC 16
+            runner: ubuntu-26.04
+            c_compiler: gcc-16
+            cxx_compiler: g++-16
+            packages: g++-16
+          - name: Clang 23
+            runner: ubuntu-26.04
+            c_compiler: clang
+            cxx_compiler: clang++
+            packages: g++-15 zstd
+            llvm: llvmorg-23.1.2
+          - name: Clang 19
+            runner: ubuntu-24.04
+            c_compiler: clang-19
+            cxx_compiler: clang++-19
+            packages: clang-19 clang-tools-19 g++-14
 
     steps:
       - name: Checkout
@@ -96,18 +120,29 @@ jobs:
           name: validated-wwdb
           path: whitakers-words/poc/compact-db/output
 
-      - name: Install the Clang module toolchain
+      - name: Install the module toolchain
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            clang-19 clang-tools-19 g++-14 libgtest-dev ninja-build pkg-config
+            ${{ matrix.packages }} file libgtest-dev ninja-build pkg-config
+
+      - name: Install LLVM
+        if: matrix.llvm
+        uses: Fabio3rs/llvmup@f1abc2f08126d7b6bdefe854328ba17ac93f5043 # v0.9.4
+        with:
+          version: ${{ matrix.llvm }}
+          # The minimal profile adds LLD, which needs an ICU the runner lacks.
+          profile: custom
+          components: clang,clang-scan-deps
+          verify: strict
+          github-token: ${{ github.token }}
 
       - name: Build the library, module and CLI
         run: |
           cmake -S . -B build/package -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER=clang-19 \
-            -DCMAKE_CXX_COMPILER=clang++-19 \
+            -DCMAKE_C_COMPILER="${{ matrix.c_compiler }}" \
+            -DCMAKE_CXX_COMPILER="${{ matrix.cxx_compiler }}" \
             -DWORDS_BUILD_MODULE=ON \
             -DENABLE_SANITIZERS=OFF
           cmake --build build/package --parallel

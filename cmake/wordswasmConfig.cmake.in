@@ -7,6 +7,21 @@ set(wordswasm_module_FOUND FALSE)
 if(@WORDS_BUILD_MODULE@ AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.28)
     include("${CMAKE_CURRENT_LIST_DIR}/wordswasmModuleTargets.cmake")
     set(wordswasm_module_FOUND TRUE)
+    # CMake compiles the imported interface separately, and releases such as
+    # 3.28, 3.31 and 4.2 do not apply the consumer's language mode to it. GCC
+    # errors or crashes when a gnu++23 file imports a c++23 interface, because
+    # libstdc++ declarations differ between the two modes.
+    if(DEFINED CMAKE_CXX_EXTENSIONS)
+        set_property(TARGET wordswasm::module
+            PROPERTY CXX_EXTENSIONS "${CMAKE_CXX_EXTENSIONS}")
+    else()
+        set_property(TARGET wordswasm::module
+            PROPERTY CXX_EXTENSIONS "${CMAKE_CXX_EXTENSIONS_DEFAULT}")
+    endif()
+    if(DEFINED CMAKE_CXX_STANDARD AND CMAKE_CXX_STANDARD GREATER 23)
+        set_property(TARGET wordswasm::module
+            PROPERTY CXX_STANDARD "${CMAKE_CXX_STANDARD}")
+    endif()
 elseif("module" IN_LIST wordswasm_FIND_COMPONENTS)
     set(wordswasm_NOT_FOUND_MESSAGE
         "The module component needs CMake 3.28+ and an installation built with WORDS_BUILD_MODULE=ON")
