@@ -10,8 +10,8 @@ O modelo é opcional. Sem `--crf-model`, o parser se comporta como antes.
 
 ## Uso
 
-Os treebanks UD e os modelos derivados têm licença não comercial e ficam fora do
-repositório ([PROVENANCE.md](PROVENANCE.md)). Guarde o modelo em `build/`, que o
+A maioria dos treebanks UD tem licença não comercial; eles e os modelos derivados
+ficam fora do repositório ([PROVENANCE.md](PROVENANCE.md)). Guarde o modelo em `build/`, que o
 Git ignora.
 
 ```sh
@@ -147,6 +147,33 @@ O que não funcionou e ficou de fora:
   ITTB é pontuado, e o CRF aprendia os hábitos desse corpus.
 - **Repetir no treino cada frase sem a pontuação.** Piorou PROIEL-dev em cerca de
   1 ponto, por dar mais peso ao latim do ITTB.
+
+### Mais treebanks
+
+As tabelas acima usam só PROIEL e ITTB no treino. Somar CIRCSE-train (Sêneca e
+Tácito) e UDante-train (Dante), com 1.639 frases a mais, melhora o latim clássico
+e a poesia, sem mudar o ITTB. Um modelo só com LLCT e CIRCSE, ambos CC BY-SA 4.0,
+mede o que se perde sem as fontes não comerciais. Cada célula traz tokens certos
+do CRF / UAS / LAS do parser com os dois modelos:
+
+| Teste | PROIEL + ITTB | + CIRCSE + UDante | LLCT + CIRCSE |
+|---|---:|---:|---:|
+| PROIEL | 93,2 / **78,7** / **71,5** | 93,2 / 78,2 / 71,1 | 86,2 / 66,2 / 55,0 |
+| Perseus-test | 86,4 / 74,5 / 63,6 | **86,7 / 75,5 / 65,0** | 85,1 / 70,0 / 58,5 |
+| ITTB | 94,7 / 85,5 / 78,7 | 94,7 / 85,5 / **78,8** | 85,7 / 67,8 / 54,6 |
+| CIRCSE | 82,6 / 62,9 / 52,7 | **84,7 / 65,9 / 56,9** | 84,2 / 64,0 / 55,8 |
+| UDante | 88,8 / 67,4 / 54,8 | **89,2 / 67,9 / 55,9** | 84,3 / 57,0 / 43,9 |
+
+- Treinar de novo com os arquivos em outra ordem muda os números em até 0,8 ponto.
+  Os ganhos em Perseus e CIRCSE se repetiram nas duas ordens; as diferenças em
+  PROIEL e UDante são do tamanho dessa variação.
+- As variantes foram escolhidas em PROIEL-dev, ITTB-dev, CIRCSE-dev, UDante-dev,
+  LLCT-dev e Perseus-train; os testes foram medidos depois da escolha.
+- Somar o LLCT ao treino foi descartado: baixou Perseus-train em cerca de 1 ponto de
+  UAS (amostra de 400 frases, um treino). São documentos legais de 774 a 897, com grafia fora do padrão: a análise
+  gold está no lattice do WORDS em só 78% das palavras, contra 96% a 98% em PROIEL,
+  Perseus, CIRCSE e ITTB. O acerto alto no próprio LLCT-test (UAS 93,5%) vem de fórmulas
+  repetidas e não indica qualidade geral.
 
 ### Limites
 

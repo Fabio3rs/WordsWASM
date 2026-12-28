@@ -24,14 +24,17 @@ Latin Macronizer, NLTK ou dos artigos abaixo foi copiado ou ligado ao binário.
 | `corpus/attested_gold_fixtures.json`, itens `treebank-gold` | [`treebank_data-master/v2.1/Latin`](https://github.com/PerseusDL/treebank_data/tree/master/v2.1/Latin), arquivo `texts/phi0474.phi013.perseus-lat1.tb.xml`, SHA-256 `55b12883b48e5c8489e8cd7ebc0f34fc1892642571121f1783bae5f1df43d24a` | repositório Perseus Treebank Data, CC BY-SA 3.0 US, com ressalva de direitos de terceiros; o README do LDT 2.1 descreve anotação semiautomática e revisões | cinco sentenças de *In Catilinam*; tokens, lemas e morfologia foram mapeados ao esquema WordsWASM; as dependências LDT ainda não são tratadas como gold local; |
 | saída N-best do `dependency-projection` | implementação local em `parser.cpp`/`parser.hpp` | código do projeto | domínio de candidatos, árvores determinísticas, score manual e hard constraints; |
 
-O CRF ([CRF.md](CRF.md)) lê três treebanks UD que ficam fora do repositório. Os
+O CRF ([CRF.md](CRF.md)) lê seis treebanks UD que ficam fora do repositório. Os
 modelos treinados derivam deles e também não são versionados nem distribuídos.
 
 | Treebank | Versão | Licença | Uso |
 |---|---|---|---|
-| [UD_Latin-PROIEL](https://github.com/UniversalDependencies/UD_Latin-PROIEL) | `master`, obtido em 2026-12-28 | CC BY-NC-SA (o README diz 3.0; o LICENSE, 4.0) | treino, calibração e teste |
+| [UD_Latin-PROIEL](https://github.com/UniversalDependencies/UD_Latin-PROIEL) | `56e6e8c`, obtido em 2026-12-28 | CC BY-NC-SA (o README diz 3.0; o LICENSE, 4.0) | treino, calibração e teste |
 | [UD_Latin-ITTB](https://github.com/UniversalDependencies/UD_Latin-ITTB) | cópia local | CC BY-NC-SA 3.0 | treino, calibração e teste |
-| [UD_Latin-Perseus](https://github.com/UniversalDependencies/UD_Latin-Perseus) | `master`, obtido em 2026-12-28 | CC BY-NC-SA 2.5 | somente teste |
+| [UD_Latin-Perseus](https://github.com/UniversalDependencies/UD_Latin-Perseus) | `63aba6f`, obtido em 2026-12-28 | CC BY-NC-SA 2.5 | calibração (arquivo `train`) e teste; nunca treino |
+| [UD_Latin-CIRCSE](https://github.com/UniversalDependencies/UD_Latin-CIRCSE) | `751d211`, obtido em 2026-12-28 | CC BY-SA 4.0 | treino, calibração e teste |
+| [UD_Latin-UDante](https://github.com/UniversalDependencies/UD_Latin-UDante) | `7acfe95`, obtido em 2026-12-28 | contraditória: o README diz CC BY-NC-SA 3.0; o LICENSE, CC BY-SA 4.0; tratada como não comercial | treino, calibração e teste |
+| [UD_Latin-LLCT](https://github.com/UniversalDependencies/UD_Latin-LLCT) | `9c3ae5a`, obtido em 2026-12-28 | CC BY-SA 4.0 | só no experimento de modelo aberto |
 
 O arquivo de fixtures preserva a proveniência por item. `commit` vale
 `unversioned-local-snapshot` quando o pacote copiado não traz metadados Git; a
