@@ -46,7 +46,8 @@ sentence_ends(const ReadingLattice &lattice);
 [[nodiscard]] std::vector<std::vector<double>>
 line_marginals(const Rankers &models, const ReadingLattice &lattice);
 
-// `results` is what analyze_line returned for `text`.
+// `results` is what analyze_line returned for `text`. Empty for a text without
+// words.
 [[nodiscard]] std::vector<RankedWord>
 rank_line(const words::Database &database, const Rankers &models,
           std::string_view text, std::span<const words::QueryResult> results);

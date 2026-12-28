@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>WordsWASM: leituras ordenadas pelo contexto</title>
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="./styles.css">
+    <link rel="stylesheet" href="./sieve.css">
+  </head>
+  <body>
+    <main class="page">
+      <header class="intro">
+        <p class="eyebrow">Protótipo</p>
+        <h1>WordsWASM</h1>
+        <p class="lede">
+          As leituras do WORDS, ordenadas pelo contexto da frase. Nenhuma é
+          removida, e a primeira pode estar errada.
+        </p>
+        <p class="dictionary-note">
+          Os significados vêm do dicionário original, em inglês. Tudo roda no
+          seu navegador; o texto não é enviado.
+        </p>
+      </header>
+
+      <section id="loader" class="loader" aria-live="polite">
+        <div class="loader__line">
+          <span class="spinner" aria-hidden="true"></span>
+          <span id="loader-text">Preparando o analisador…</span>
+        </div>
+      </section>
+
+      <form id="query-form" class="query" aria-label="Analisar texto latino">
+        <fieldset id="query-controls" disabled>
+          <label for="latin-input">Texto latino</label>
+          <textarea
+            id="latin-input"
+            rows="3"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            required
+          >Puella in silva rosam videt.</textarea>
+
+          <div class="options">
+            <label><input id="use-sieve" type="checkbox" checked>
+              Ordenar pelo contexto</label>
+            <label><input id="use-network" type="checkbox" checked>
+              Usar também a rede neural</label>
+          </div>
+
+          <div class="query__actions">
+            <span class="shortcut">Ctrl/⌘ + Enter</span>
+            <button id="analyze" class="primary-button" type="submit">Analisar</button>
+          </div>
+
+          <div class="examples" aria-label="Exemplos">
+            <span>Exemplos</span>
+            <button type="button">Puella in silva rosam videt.</button>
+            <button type="button">Puellae rosas nautae dant.</button>
+            <button type="button">Gallia est omnis divisa in partes tres.</button>
+            <button type="button">Urbs a militibus capta est.</button>
+            <button type="button">Arma virumque cano</button>
+            <button type="button">rosa</button>
+          </div>
+        </fieldset>
+      </form>
+
+      <section id="results" class="results" aria-live="polite"></section>
+    </main>
+    <script type="module" src="./app.mjs"></script>
+  </body>
+</html>

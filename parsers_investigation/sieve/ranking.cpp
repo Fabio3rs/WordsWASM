@@ -59,7 +59,11 @@ std::vector<RankedWord>
 rank_line(const words::Database &database, const Rankers &models,
           const std::string_view text,
           const std::span<const words::QueryResult> results) {
-    auto lattice = make_readings(database, tokenize(text), results);
+    auto tokens = tokenize(text);
+    if (tokens.empty()) {
+        return {}; // analyze_line still returns one result, with the reason
+    }
+    auto lattice = make_readings(database, std::move(tokens), results);
     std::vector<RankedWord> words;
     words.reserve(lattice.tokens.size());
     for (std::size_t result = 0; result < results.size(); ++result) {

@@ -1,0 +1,130 @@
+/* Only what the product's stylesheet does not have. */
+.options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.4rem;
+  margin-top: 0.85rem;
+}
+
+.query .options label {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+.options input {
+  accent-color: var(--accent);
+}
+
+.options label:has(input:disabled) {
+  color: var(--muted);
+}
+
+.gloss {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gloss a {
+  display: block;
+  height: 100%;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.55rem;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.76rem;
+  line-height: 1.4;
+  text-decoration: none;
+}
+
+.gloss a:hover,
+.gloss a:focus-visible {
+  border-color: var(--accent);
+}
+
+.gloss strong {
+  display: block;
+  color: var(--ink);
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 1.15rem;
+  font-weight: 600;
+}
+
+.gloss .is-doubtful {
+  border-style: dashed;
+  border-color: var(--warning);
+}
+
+.gloss-note {
+  margin: 0.6rem 0 1.5rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.query-card {
+  scroll-margin-top: 1rem;
+}
+
+.ranked {
+  display: grid;
+  grid-template-columns: 4.6rem minmax(0, 1fr);
+  gap: 0 1rem;
+  padding: 0.95rem 1.15rem;
+}
+
+.ranked.is-plain {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.ranked + .ranked,
+.unlikely {
+  border-top: 1px solid var(--line);
+}
+
+.probability {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
+.probability__bar {
+  height: 0.3rem;
+  margin-top: 0.35rem;
+  border-radius: 1rem;
+  background: linear-gradient(var(--accent), var(--accent)) no-repeat
+    0 / calc(var(--share) * 100%) var(--line);
+}
+
+.ranked h3 {
+  margin: 0 0 0.35rem;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 1.1rem;
+  font-weight: 600;
+}
+
+.ranked .meaning {
+  margin: 0.45rem 0 0;
+  font-size: 0.88rem;
+}
+
+.ranked .meaning b {
+  font-weight: 600;
+}
+
+.unlikely {
+  margin: 0;
+}
+
+.unlikely > summary {
+  padding: 0.8rem 1.15rem;
+}
+
+.unlikely .ranked {
+  color: var(--ink);
+  font-size: 1rem;
+  border-top: 1px solid var(--line);
+}

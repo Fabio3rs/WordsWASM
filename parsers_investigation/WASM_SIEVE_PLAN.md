@@ -12,6 +12,7 @@ em [`sieve/`](sieve/); nada foi alterado no core, no WASM, no npm ou na página.
 | Calibração e escolha do modelo | prontas; ver [CRF.md](CRF.md) |
 | Rede neural opcional ao lado do CRF | pronta; ver [CRF.md](CRF.md) |
 | Protótipo em WASM, numa cópia do projeto | medido |
+| Página de teste ligada aos `hits` do esquema 6 | pronta em [browser/](browser/README.md) |
 | Sair de `parsers_investigation`: Embind, TypeScript, página, pacote | espera as condições de [Quando sair daqui](#quando-sair-daqui) |
 
 ## Resumo
@@ -86,9 +87,12 @@ Com a rede neural de [CRF.md](CRF.md), medida do mesmo jeito:
 | Modelos a baixar, com gzip | 517 kB | 719 kB | 719 kB |
 
 O resultado também é igual ao nativo. SIMD (`-msimd128`) ainda não é usado pelo projeto.
-Com a rede, sobram só 2 a 3 kB do limite de 60 kB.
 
-O binding do protótipo é mínimo: o definitivo pode ocupar um pouco mais.
+O binding dessa medida era mínimo. O de [browser/](browser/README.md), já ligado aos
+`hits`, leva o aumento a 61 kB com a rede, 1 kB acima do limite. Ele também carrega a
+classe original, que o definitivo não teria em dobro. Da chamada em JavaScript à cópia
+dos objetos, a análise simples leva cerca de 130 µs por palavra; com o CRF, 150; com a
+rede, 215.
 
 ## Hipóteses e crítica
 
@@ -249,8 +253,9 @@ Falta, ainda dentro de `parsers_investigation`:
    ([CRF.md](CRF.md)). Falta conferir com consultas de pessoas, não só com treebanks.
 2. **Estabilizar as features.** Elas mudaram na última versão, e cada mudança invalida os
    modelos já distribuídos.
-3. **Fechar a ligação com os `hits`** do esquema 6 em código. Hoje `rank_line` aponta para
-   análises do core, antes da ordenação e deduplicação do navegador.
+3. **Fechar a ligação com os `hits`** do esquema 6. *Feito no protótipo*
+   ([browser/](browser/README.md)): em 3.114 trechos de teste, cerca de 40 mil palavras,
+   toda leitura aponta para um `hit`, e todo `hit` é alcançável.
 4. **Ter testes na CI**, com um modelo mínimo gerado no próprio teste. O workflow atual não
    menciona a peneira.
 
@@ -267,7 +272,9 @@ Cada fase termina em um critério verificável; se falhar, para ali.
 | **5. Publicar** | Pacote do modelo e notas de versão | UDante com licença confirmada; treino reproduzível a partir dos commits fixados |
 
 **Limite de 60 kB:** é uma escolha minha, cerca de um terço do `.wasm` atual; o protótipo
-usou 38 kB, ou 57 kB com a rede. Se passar, a hipótese B volta à mesa.
+usou 38 kB, ou 57 kB com a rede. A página ligada aos `hits` usa 61 kB, por carregar também
+a classe original. Se o binding definitivo passar, ou o limite sobe ou a hipótese B volta à
+mesa.
 
 ### Como garantir "sem JSON e sem arquivos"
 

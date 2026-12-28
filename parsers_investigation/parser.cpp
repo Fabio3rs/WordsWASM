@@ -5110,6 +5110,14 @@ bool Experiment::self_test(const std::vector<Fixture> &fixtures,
             failure = "ranking lost a word or invented a reading";
             return false;
         }
+        for (const std::string_view blank : {"", " ", "..."}) {
+            if (!rank_line(engine_.database(), {.morphology = untrained}, blank,
+                           engine_.analyze_line(blank, analysis_options_))
+                     .empty()) {
+                failure = "ranking found a word in a text without words";
+                return false;
+            }
+        }
         for (const auto &word : ranked) {
             const auto &result = results[word.result];
             const auto expected =

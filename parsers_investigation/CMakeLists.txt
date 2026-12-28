@@ -53,30 +53,7 @@ endif()
 
 find_package(Threads REQUIRED)
 
-# The part of the study meant to leave it: ranks readings, needs only the core.
-# No JSON, no files and no training here; see WASM_SIEVE_PLAN.md.
-add_library(parsers_sieve STATIC
-    sieve/crf_lattice.cpp
-    sieve/lattice_crf.cpp
-    sieve/model_image.cpp
-    sieve/morphology_features.cpp
-    sieve/neural_ranker.cpp
-    sieve/ranking.cpp
-    sieve/reading_lattice.cpp
-)
-target_link_libraries(parsers_sieve PUBLIC words_core)
-file(GLOB PARSERS_SIEVE_FILES CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/sieve/*.[ch]pp"
-)
-foreach(source IN LISTS PARSERS_SIEVE_FILES)
-    file(STRINGS "${source}" forbidden
-        REGEX "#include.*(nlohmann|<filesystem>|<fstream>|<iostream>|<cstdio>)"
-    )
-    if(forbidden)
-        message(FATAL_ERROR "${source} must not use JSON or files: ${forbidden}")
-    endif()
-endforeach()
-words_apply_project_options(parsers_sieve)
+add_subdirectory(sieve)
 
 add_library(parsers_investigation_lib STATIC
     parser.cpp

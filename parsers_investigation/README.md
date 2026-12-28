@@ -43,6 +43,7 @@ listar as leituras plausíveis de cada palavra (`parsers_crf sieve`). Um segundo
 modelo escolhe as dependências (`--arc-model`). O treino, a
 avaliação por treebank e os limites estão em [CRF.md](CRF.md).
 O código que usa o modelo fica isolado em `sieve/`, sem JSON nem arquivos.
+[browser/](browser/README.md) tem uma página para experimentá-lo no navegador.
 Uma rede neural pequena e opcional o complementa; só o treino dela, em
 `train_network.py`, usa Python.
 A proposta de levar a peneira ao navegador está em
