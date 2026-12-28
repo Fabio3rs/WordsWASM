@@ -32,6 +32,16 @@ no JSON. Nesse caso, `--include-nbest` lista somente as análises retidas pelo
 feixe. As execuções de corpus e as demais estratégias mantêm o limite e a
 enumeração exata.
 
+Uma palavra ausente do dicionário não descarta a frase: ela entra como curinga
+(`derivation: unknown-token`), com traços desconhecidos, e aparece no
+diagnóstico. A estratégia `morphology` continua informando `no-analysis`.
+Candidatos idênticos para o parser (mesmo lema, classe, flexão e regência) são
+fundidos antes da busca.
+
+Um modelo CRF treinado localmente pode ordenar as análises (`--crf-model`) ou
+listar as leituras plausíveis de cada palavra (`parsers_crf sieve`). O treino, a
+avaliação por treebank e os limites estão em [CRF.md](CRF.md).
+
 Para listar os estados parciais rejeitados antes de construir árvores, use
 `--text '...' --json --include-rejections`. Cada registro contém o prefixo de
 candidatos, a alternativa que levou à rejeição e o motivo. O motivo

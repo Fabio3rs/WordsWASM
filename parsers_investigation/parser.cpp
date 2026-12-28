@@ -1,5 +1,7 @@
 #include "parser.hpp"
 
+#include "lattice_crf.hpp"
+
 #include "words/lexeme.hpp"
 #include "words/semantics.hpp"
 
@@ -70,6 +72,13 @@ constexpr int sequence_symbol{102};
 constexpr int unit_symbol{103};
 constexpr int eof_symbol{8};
 constexpr double score_comparison_epsilon{1.0e-9};
+// Attested Latin breaks both patterns, so they rank analyses, never reject.
+constexpr double missing_finite_penalty{-8.0};
+constexpr double unsupported_enclitic_penalty{-4.0};
+// Turns a CRF log marginal into score units (S018). The floor keeps a reading
+// the model never expects merely unlikely, not impossible.
+constexpr double crf_score_weight{8.0};
+constexpr double crf_probability_floor{1.0e-6};
 constexpr std::uint64_t fnv1a_64_offset_basis{14'695'981'039'346'656'037ULL};
 constexpr std::uint64_t fnv1a_64_prime{1'099'511'628'211ULL};
 constexpr std::size_t fnv1a_64_bit_count{64U};
@@ -156,11 +165,13 @@ struct Candidate final {
     SpanRole span_role{SpanRole::single};
     std::optional<std::size_t> span_partner;
     std::optional<std::size_t> compound_pair;
+    std::optional<double> probability;
 };
 
 struct Lattice final {
     std::vector<Token> tokens;
     std::vector<std::vector<Candidate>> candidates;
+    GrammarMode mode{GrammarMode::complete_clause};
 };
 
 struct CandidateRef final {
@@ -295,7 +306,7 @@ surface_part_name(const words::PartOfSpeech part) noexcept {
 
 [[nodiscard]] std::optional<NominalFeatures>
 nominal_features(const Candidate &candidate) noexcept {
-    return std::visit(
+    const auto features = std::visit(
         []<typename T>(const T &value) -> std::optional<NominalFeatures> {
             using Morphology = std::remove_cvref_t<T>;
             if constexpr (
@@ -311,6 +322,12 @@ nominal_features(const Candidate &candidate) noexcept {
             return std::nullopt;
         },
         candidate.morphology);
+    // Indeclinable numerals ("in XI") are nominal; their case is unknown, not
+    // absent.
+    if (!features && candidate.part == words::PartOfSpeech::numeral) {
+        return NominalFeatures{};
+    }
+    return features;
 }
 
 [[nodiscard]] bool is_noun_like(const Candidate &candidate) noexcept {
@@ -560,6 +577,7 @@ morphology_features(const Candidate &candidate) noexcept {
         .morphological_notices = {},
         .span_role = "single",
         .span_partner = candidate.span_partner,
+        .probability = candidate.probability,
     };
     for (const auto reason : candidate.assessment.whitaker_trim.values()) {
         result.whitaker_trim_reasons.emplace_back(
@@ -575,6 +593,43 @@ morphology_features(const Candidate &candidate) noexcept {
         result.span_role = "compound-auxiliary";
     }
     return result;
+}
+
+[[nodiscard]] double candidate_score(const Candidate &candidate,
+                                     std::size_t token,
+                                     std::vector<ScoreReason> *reasons);
+
+// Distinct lexemes or rules often yield the same analysis for the parser
+// ("quae", "loco"). Repeating them multiplies the search space without adding
+// a choice, so keep the best-scored provenance of each.
+void merge_equivalent_candidates(std::vector<Candidate> &candidates) {
+    const auto equivalent = [](const Candidate &left, const Candidate &right) {
+        return left.part == right.part && left.lemma == right.lemma &&
+               left.verb_kind == right.verb_kind &&
+               left.enclitic_que == right.enclitic_que &&
+               morphology_features(left) == morphology_features(right);
+    };
+    const auto preference = [](const Candidate &candidate) {
+        return std::pair{candidate_score(candidate, 0U, nullptr),
+                         candidate.assessment.whitaker_trim.accepted()};
+    };
+    std::vector<Candidate> merged;
+    merged.reserve(candidates.size());
+    for (auto &candidate : candidates) {
+        const auto found =
+            std::ranges::find_if(merged, [&](const Candidate &kept) {
+                return equivalent(kept, candidate);
+            });
+        if (found == merged.end()) {
+            merged.push_back(std::move(candidate));
+        } else if (preference(candidate) > preference(*found)) {
+            *found = std::move(candidate);
+        }
+    }
+    for (std::size_t index = 0; index < merged.size(); ++index) {
+        merged[index].source_index = index;
+    }
+    candidates = std::move(merged);
 }
 
 [[nodiscard]] Lattice
@@ -666,6 +721,7 @@ build_lattice(const words::Engine &engine, const std::string_view text,
                 .span_role = Candidate::SpanRole::single,
                 .span_partner = std::nullopt,
                 .compound_pair = std::nullopt,
+                .probability = std::nullopt,
             });
         }
         for (const auto &artificial : query.artificial_analyses) {
@@ -692,11 +748,13 @@ build_lattice(const words::Engine &engine, const std::string_view text,
                             .span_role = Candidate::SpanRole::single,
                             .span_partner = std::nullopt,
                             .compound_pair = std::nullopt,
+                            .probability = std::nullopt,
                         });
                     }
                 },
                 artificial);
         }
+        merge_equivalent_candidates(candidates);
         lattice.candidates.push_back(std::move(candidates));
     }
 
@@ -737,6 +795,7 @@ build_lattice(const words::Engine &engine, const std::string_view text,
                 .span_role = Candidate::SpanRole::compound_head,
                 .span_partner = token + 1U,
                 .compound_pair = pair,
+                .probability = std::nullopt,
             });
             lattice.candidates[token + 1U].push_back(Candidate{
                 .source_index = auxiliary_index,
@@ -753,10 +812,71 @@ build_lattice(const words::Engine &engine, const std::string_view text,
                 .span_role = Candidate::SpanRole::compound_auxiliary,
                 .span_partner = token,
                 .compound_pair = pair,
+                .probability = std::nullopt,
             });
         }
     }
     return lattice;
+}
+
+// A word missing from the dictionary must not discard the sentence. The
+// wildcard has unknown nominal features: it can complete a preposition, but
+// never counts as positive evidence of agreement.
+void fill_unknown_tokens(Lattice &lattice) {
+    for (std::size_t token = 0; token < lattice.candidates.size(); ++token) {
+        if (!lattice.candidates[token].empty()) {
+            continue;
+        }
+        words::MorphologicalAssessmentIR assessment;
+        assessment.generated_by_whitaker = false;
+        lattice.candidates[token].push_back(Candidate{
+            .source_index = 0U,
+            .lemma = lattice.tokens[token].lookup,
+            .part = words::PartOfSpeech::unknown,
+            .morphology = words::NounMorphology{},
+            .verb_kind = words::VerbKind::unknown,
+            .lexical_frequency = words::LexicalFrequency::unknown,
+            .rule_frequency = words::RuleFrequency::unknown,
+            .has_rule = false,
+            .enclitic_que = false,
+            .derivation = "unknown-token",
+            .assessment = assessment,
+            .span_role = Candidate::SpanRole::single,
+            .span_partner = std::nullopt,
+            .compound_pair = std::nullopt,
+            .probability = std::nullopt,
+        });
+    }
+}
+
+[[nodiscard]] crf::Sentence crf_sentence(const Lattice &lattice) {
+    crf::Sentence sentence;
+    sentence.reserve(lattice.tokens.size());
+    for (std::size_t token = 0; token < lattice.tokens.size(); ++token) {
+        auto &entry = sentence.emplace_back(
+            crf::Token{.form = crf::normalize(lattice.tokens[token].lookup),
+                       .candidates = {}});
+        entry.candidates.reserve(lattice.candidates[token].size());
+        for (const auto &candidate : lattice.candidates[token]) {
+            entry.candidates.push_back(crf::Candidate{
+                .part = candidate.part,
+                .features = morphology_features(candidate),
+                .verb_kind = candidate.verb_kind,
+                .lexical_frequency = candidate.lexical_frequency,
+                .rule_frequency = candidate.rule_frequency,
+                .span_role = static_cast<crf::SpanRole>(
+                    std::to_underlying(candidate.span_role)),
+                .compound_pair = candidate.compound_pair,
+                .enclitic_que = candidate.enclitic_que,
+                .trim_compatible =
+                    candidate.assessment.whitaker_trim.accepted(),
+                .derivation = candidate.derivation,
+                .lemma = crf::normalize(candidate.lemma),
+                .manual_score = candidate_score(candidate, token, nullptr),
+            });
+        }
+    }
+    return sentence;
 }
 
 [[nodiscard]] constexpr std::string_view
@@ -806,6 +926,20 @@ void add_relation_candidate(RelationLattice &relations,
     ++relations.by_kind[std::string{relation_kind_name(kind)}];
     ++relations
           .by_compatibility[std::string{compatibility_name(compatibility)}];
+}
+
+[[nodiscard]] Compatibility
+coordination_compatibility(const Candidate &enclitic,
+                           const Candidate &earlier) {
+    const auto enclitic_features = nominal_features(enclitic);
+    const auto earlier_features = nominal_features(earlier);
+    if (enclitic_features && earlier_features) {
+        return compare(enclitic_features->grammatical_case,
+                       earlier_features->grammatical_case);
+    }
+    return !enclitic_features && category(enclitic) == category(earlier)
+               ? Compatibility::compatible
+               : Compatibility::incompatible;
 }
 
 [[nodiscard]] RelationLattice build_relation_lattice(const Lattice &lattice) {
@@ -983,19 +1117,8 @@ void add_relation_candidate(RelationLattice &relations,
                          ++head_candidate) {
                         const auto &head =
                             lattice.candidates[head_token][head_candidate];
-                        const auto dependent_features =
-                            nominal_features(governor);
-                        const auto head_features = nominal_features(head);
-                        Compatibility compatibility{
-                            Compatibility::incompatible};
-                        if (dependent_features && head_features) {
-                            compatibility =
-                                compare(dependent_features->grammatical_case,
-                                        head_features->grammatical_case);
-                        } else if (!dependent_features &&
-                                   category(governor) == category(head)) {
-                            compatibility = Compatibility::compatible;
-                        }
+                        const auto compatibility =
+                            coordination_compatibility(governor, head);
                         add_relation_candidate(
                             relations, RelationCandidateKind::coordination,
                             CandidateRef{.token = head_token,
@@ -1080,10 +1203,43 @@ resolve(const Lattice &lattice, const Assignment &assignment) {
     return result;
 }
 
+using PartialAssignment = std::vector<std::optional<std::size_t>>;
+
+// H012 on whatever is already assigned; an open partner is not a violation.
+[[nodiscard]] bool compound_uncoupled(const Lattice &lattice,
+                                      const PartialAssignment &partial,
+                                      const std::size_t token) {
+    const auto selected = [&](const std::size_t index) -> const Candidate * {
+        return index < partial.size() && partial[index]
+                   ? &lattice.candidates[index][*partial[index]]
+                   : nullptr;
+    };
+    const auto *current = selected(token);
+    if (current == nullptr) {
+        return false;
+    }
+    if (current->span_role == Candidate::SpanRole::compound_head) {
+        const auto *next = selected(token + 1U);
+        if (token + 1U >= partial.size() ||
+            (next != nullptr &&
+             (next->span_role != Candidate::SpanRole::compound_auxiliary ||
+              next->compound_pair != current->compound_pair))) {
+            return true;
+        }
+    }
+    if (current->span_role == Candidate::SpanRole::compound_auxiliary) {
+        const auto *previous = token == 0U ? nullptr : selected(token - 1U);
+        return token == 0U ||
+               (previous != nullptr &&
+                (previous->span_role != Candidate::SpanRole::compound_head ||
+                 previous->compound_pair != current->compound_pair));
+    }
+    return false;
+}
+
 [[nodiscard]] std::optional<std::string_view>
 first_violation(const Lattice &lattice, const RelationLattice &relations,
-                const Assignment &assignment, const bool fragment,
-                std::uint64_t &checks) {
+                const Assignment &assignment, std::uint64_t &checks) {
     const auto choice = resolve(lattice, assignment);
     for (std::size_t token = 0; token < choice.size(); ++token) {
         const auto &candidate = *choice[token];
@@ -1106,17 +1262,14 @@ first_violation(const Lattice &lattice, const RelationLattice &relations,
             return "H012";
         }
     }
-    ++checks;
-    if (!fragment &&
-        std::ranges::none_of(choice, [](const Candidate *candidate) {
-            return is_finite(*candidate);
-        })) {
-        return "H002";
-    }
-
     // H003 is deliberately conservative: pro-drop is valid, so a nominal is
     // forced to be a subject only when there is exactly one nominative and all
-    // finite predicates are third person.
+    // finite predicates are third person. A word absent from the dictionary may
+    // be a second, coordinated subject, so it suspends the rule.
+    const bool has_unknown =
+        std::ranges::any_of(choice, [](const Candidate *candidate) {
+            return candidate->part == words::PartOfSpeech::unknown;
+        });
     std::vector<const NominalFeatures *> nominatives;
     std::vector<NominalFeatures> nominal_storage;
     nominal_storage.reserve(choice.size());
@@ -1144,7 +1297,8 @@ first_violation(const Lattice &lattice, const RelationLattice &relations,
         nominatives.push_back(&features);
     }
     ++checks;
-    if (found_finite && all_finite_third && nominatives.size() == 1U &&
+    if (!has_unknown && found_finite && all_finite_third &&
+        nominatives.size() == 1U &&
         std::ranges::none_of(
             finite_numbers, [&](const words::GrammaticalNumber number) {
                 return has_support(
@@ -1164,16 +1318,6 @@ first_violation(const Lattice &lattice, const RelationLattice &relations,
                 std::nullopt);
             if (!supported) {
                 return "H005";
-            }
-        }
-
-        if (choice[token]->enclitic_que) {
-            ++checks;
-            const bool supported = selected_relation_exists(
-                relations, assignment, RelationCandidateKind::coordination,
-                std::nullopt, token);
-            if (!supported) {
-                return "H007";
             }
         }
     }
@@ -1205,7 +1349,7 @@ void remove_candidate(
 }
 
 [[nodiscard]] Domains
-propagate(const Lattice &lattice, const bool fragment,
+propagate(const Lattice &lattice,
           std::map<std::string, std::uint64_t, std::less<>> &removed,
           std::uint64_t &checks, std::uint64_t &iterations) {
     auto domains = full_domains(lattice);
@@ -1213,37 +1357,6 @@ propagate(const Lattice &lattice, const bool fragment,
     while (changed) {
         changed = false;
         ++iterations;
-
-        if (!fragment) {
-            std::vector<std::size_t> tokens_with_finite;
-            for (std::size_t token = 0; token < domains.size(); ++token) {
-                const bool has_finite = [&] {
-                    for (std::size_t candidate = 0;
-                         candidate < domains[token].size(); ++candidate) {
-                        ++checks;
-                        if (domains[token][candidate] &&
-                            is_finite(lattice.candidates[token][candidate])) {
-                            return true;
-                        }
-                    }
-                    return false;
-                }();
-                if (has_finite) {
-                    tokens_with_finite.push_back(token);
-                }
-            }
-            if (tokens_with_finite.size() == 1U) {
-                const auto token = tokens_with_finite.front();
-                for (std::size_t candidate = 0;
-                     candidate < domains[token].size(); ++candidate) {
-                    ++checks;
-                    if (!is_finite(lattice.candidates[token][candidate])) {
-                        remove_candidate(domains, token, candidate, "H002",
-                                         removed, changed);
-                    }
-                }
-            }
-        }
 
         for (std::size_t token = 0; token < domains.size(); ++token) {
             for (std::size_t candidate = 0; candidate < domains[token].size();
@@ -1282,52 +1395,13 @@ propagate(const Lattice &lattice, const bool fragment,
                         continue;
                     }
                 }
-
-                if (value.enclitic_que) {
-                    bool supported{};
-                    const auto current = nominal_features(value);
-                    for (std::size_t previous = 0;
-                         previous < token && !supported; ++previous) {
-                        for (std::size_t other = 0;
-                             other < domains[previous].size(); ++other) {
-                            ++checks;
-                            if (!domains[previous][other]) {
-                                continue;
-                            }
-                            const auto &earlier =
-                                lattice.candidates[previous][other];
-                            const auto previous_features =
-                                nominal_features(earlier);
-                            supported =
-                                current && previous_features
-                                    ? has_support(compare(
-                                          current->grammatical_case,
-                                          previous_features->grammatical_case))
-                                    : category(earlier) == category(value);
-                            if (supported) {
-                                break;
-                            }
-                        }
-                    }
-                    if (!supported) {
-                        remove_candidate(domains, token, candidate, "H007",
-                                         removed, changed);
-                    }
-                }
             }
         }
     }
     return domains;
 }
 
-enum class GacConstraintKind : std::uint8_t {
-    finite_clause,
-    preposition_case,
-    enclitic_coordination,
-};
-
 struct GacConstraint final {
-    GacConstraintKind kind{GacConstraintKind::finite_clause};
     std::string_view id;
     std::size_t anchor{};
     std::vector<std::size_t> scope;
@@ -1398,92 +1472,20 @@ gac_value_has_support(const Lattice &lattice, const RelationLattice &relations,
     witness.clear();
     add_witness(witness, token, candidate);
     const auto &value = lattice.candidates[token][candidate];
-    if (constraint.kind == GacConstraintKind::finite_clause) {
-        ++checks;
-        if (is_finite(value)) {
-            return true;
-        }
-        for (const auto other : constraint.scope) {
-            if (other == token) {
-                continue;
-            }
-            for (std::size_t option = 0; option < domains[other].size();
-                 ++option) {
-                if (!domains[other][option]) {
-                    continue;
-                }
-                ++checks;
-                if (is_finite(lattice.candidates[other][option])) {
-                    add_witness(witness, other, option);
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    if (constraint.kind == GacConstraintKind::preposition_case) {
-        if (token == constraint.anchor) {
-            const auto *preposition =
-                std::get_if<words::PrepositionMorphology>(&value.morphology);
-            ++checks;
-            if (preposition == nullptr) {
-                return true;
-            }
-            const auto *support = find_active_relation(
-                relations, domains,
-                RelationCandidateKind::preposition_complement,
-                CandidateRef{.token = token, .candidate = candidate},
-                std::nullopt, std::nullopt, checks);
-            if (support != nullptr) {
-                add_witness(witness, support->dependent.token,
-                            support->dependent.candidate);
-            }
-            return support != nullptr;
-        }
-        for (std::size_t anchor_candidate = 0;
-             anchor_candidate < domains[constraint.anchor].size();
-             ++anchor_candidate) {
-            if (!domains[constraint.anchor][anchor_candidate]) {
-                continue;
-            }
-            const auto *preposition = std::get_if<words::PrepositionMorphology>(
-                &lattice.candidates[constraint.anchor][anchor_candidate]
-                     .morphology);
-            ++checks;
-            if (preposition == nullptr) {
-                add_witness(witness, constraint.anchor, anchor_candidate);
-                return true;
-            }
-            const auto *support = find_active_relation(
-                relations, domains,
-                RelationCandidateKind::preposition_complement,
-                CandidateRef{.token = constraint.anchor,
-                             .candidate = anchor_candidate},
-                std::nullopt,
-                CandidateRef{.token = token, .candidate = candidate}, checks);
-            if (support != nullptr) {
-                add_witness(witness, constraint.anchor, anchor_candidate);
-                add_witness(witness, support->dependent.token,
-                            support->dependent.candidate);
-                return true;
-            }
-        }
-        return false;
-    }
-
     if (token == constraint.anchor) {
+        const auto *preposition =
+            std::get_if<words::PrepositionMorphology>(&value.morphology);
         ++checks;
-        if (!value.enclitic_que) {
+        if (preposition == nullptr) {
             return true;
         }
         const auto *support = find_active_relation(
-            relations, domains, RelationCandidateKind::coordination,
-            std::nullopt, CandidateRef{.token = token, .candidate = candidate},
+            relations, domains, RelationCandidateKind::preposition_complement,
+            CandidateRef{.token = token, .candidate = candidate}, std::nullopt,
             std::nullopt, checks);
         if (support != nullptr) {
-            add_witness(witness, support->governor.token,
-                        support->governor.candidate);
+            add_witness(witness, support->dependent.token,
+                        support->dependent.candidate);
         }
         return support != nullptr;
     }
@@ -1493,23 +1495,24 @@ gac_value_has_support(const Lattice &lattice, const RelationLattice &relations,
         if (!domains[constraint.anchor][anchor_candidate]) {
             continue;
         }
-        const auto &enclitic =
-            lattice.candidates[constraint.anchor][anchor_candidate];
+        const auto *preposition = std::get_if<words::PrepositionMorphology>(
+            &lattice.candidates[constraint.anchor][anchor_candidate]
+                 .morphology);
         ++checks;
-        if (!enclitic.enclitic_que) {
+        if (preposition == nullptr) {
             add_witness(witness, constraint.anchor, anchor_candidate);
             return true;
         }
         const auto *support = find_active_relation(
-            relations, domains, RelationCandidateKind::coordination,
-            std::nullopt,
+            relations, domains, RelationCandidateKind::preposition_complement,
             CandidateRef{.token = constraint.anchor,
                          .candidate = anchor_candidate},
-            CandidateRef{.token = token, .candidate = candidate}, checks);
+            std::nullopt, CandidateRef{.token = token, .candidate = candidate},
+            checks);
         if (support != nullptr) {
             add_witness(witness, constraint.anchor, anchor_candidate);
-            add_witness(witness, support->governor.token,
-                        support->governor.candidate);
+            add_witness(witness, support->dependent.token,
+                        support->dependent.candidate);
             return true;
         }
     }
@@ -1517,17 +1520,8 @@ gac_value_has_support(const Lattice &lattice, const RelationLattice &relations,
 }
 
 [[nodiscard]] std::vector<GacConstraint>
-build_gac_constraints(const Lattice &lattice, const bool fragment) {
+build_gac_constraints(const Lattice &lattice) {
     std::vector<GacConstraint> constraints;
-    if (!fragment) {
-        GacConstraint finite{.kind = GacConstraintKind::finite_clause,
-                             .id = "H002",
-                             .anchor = 0U,
-                             .scope = {}};
-        finite.scope.resize(lattice.candidates.size());
-        std::iota(finite.scope.begin(), finite.scope.end(), 0U);
-        constraints.push_back(std::move(finite));
-    }
     for (std::size_t token = 0; token < lattice.candidates.size(); ++token) {
         if (token + 1U < lattice.candidates.size() &&
             std::ranges::any_of(
@@ -1535,26 +1529,12 @@ build_gac_constraints(const Lattice &lattice, const bool fragment) {
                     return std::holds_alternative<words::PrepositionMorphology>(
                         candidate.morphology);
                 })) {
-            GacConstraint constraint{.kind =
-                                         GacConstraintKind::preposition_case,
-                                     .id = "H005",
-                                     .anchor = token,
-                                     .scope = {}};
+            GacConstraint constraint{
+                .id = "H005", .anchor = token, .scope = {}};
             for (std::size_t scope_token = token;
                  scope_token < lattice.candidates.size(); ++scope_token) {
                 constraint.scope.push_back(scope_token);
             }
-            constraints.push_back(std::move(constraint));
-        }
-        if (token > 0U && std::ranges::any_of(lattice.candidates[token],
-                                              &Candidate::enclitic_que)) {
-            GacConstraint constraint{
-                .kind = GacConstraintKind::enclitic_coordination,
-                .id = "H007",
-                .anchor = token,
-                .scope = {}};
-            constraint.scope.resize(token + 1U);
-            std::iota(constraint.scope.begin(), constraint.scope.end(), 0U);
             constraints.push_back(std::move(constraint));
         }
     }
@@ -1563,7 +1543,6 @@ build_gac_constraints(const Lattice &lattice, const bool fragment) {
 
 [[nodiscard]] Domains
 gac_propagate(const Lattice &lattice, const RelationLattice &relations,
-              const bool fragment,
               std::map<std::string, std::uint64_t, std::less<>> &removed,
               std::uint64_t &checks, std::uint64_t &queue_pops,
               std::uint64_t &revisions, const bool use_residues,
@@ -1571,7 +1550,7 @@ gac_propagate(const Lattice &lattice, const RelationLattice &relations,
               std::uint64_t &residue_invalidations,
               std::uint64_t &residue_candidate_checks) {
     auto domains = full_domains(lattice);
-    const auto constraints = build_gac_constraints(lattice, fragment);
+    const auto constraints = build_gac_constraints(lattice);
     ResidueTable residues;
     if (use_residues) {
         residues.resize(constraints.size());
@@ -1649,14 +1628,13 @@ gac_propagate(const Lattice &lattice, const RelationLattice &relations,
 
 void enumerate_recursive(const Lattice &lattice,
                          const RelationLattice &relations,
-                         const Domains &domains, const bool fragment,
-                         const std::size_t token, Assignment &current,
-                         Enumeration &result) {
+                         const Domains &domains, const std::size_t token,
+                         Assignment &current, Enumeration &result) {
     if (token == domains.size()) {
         ++result.states;
         ++result.complete;
-        const auto violation = first_violation(lattice, relations, current,
-                                               fragment, result.checks);
+        const auto violation =
+            first_violation(lattice, relations, current, result.checks);
         if (violation) {
             ++result.rejections[std::string{*violation}];
             ++result.backtracks;
@@ -1672,54 +1650,28 @@ void enumerate_recursive(const Lattice &lattice,
         }
         ++result.states;
         current[token] = candidate;
-        enumerate_recursive(lattice, relations, domains, fragment, token + 1U,
-                            current, result);
+        enumerate_recursive(lattice, relations, domains, token + 1U, current,
+                            result);
     }
 }
 
 [[nodiscard]] Enumeration enumerate(const Lattice &lattice,
                                     const RelationLattice &relations,
-                                    const Domains &domains,
-                                    const bool fragment) {
+                                    const Domains &domains) {
     Enumeration result;
     Assignment current(domains.size());
-    enumerate_recursive(lattice, relations, domains, fragment, 0U, current,
-                        result);
+    enumerate_recursive(lattice, relations, domains, 0U, current, result);
     return result;
 }
-
-using PartialAssignment = std::vector<std::optional<std::size_t>>;
 
 [[nodiscard]] std::optional<std::string_view>
 incremental_violation(const Lattice &lattice, const PartialAssignment &partial,
                       const std::size_t assigned_token, std::uint64_t &checks) {
-    const auto candidate_index = partial[assigned_token];
-    if (!candidate_index) {
-        return std::nullopt;
-    }
-    const auto &candidate =
-        lattice.candidates[assigned_token][*candidate_index];
-    if (!candidate.enclitic_que) {
-        return std::nullopt;
-    }
     ++checks;
-    const auto current = nominal_features(candidate);
-    for (std::size_t previous = 0; previous < assigned_token; ++previous) {
-        if (!partial[previous]) {
-            continue;
-        }
-        const auto &earlier = lattice.candidates[previous][*partial[previous]];
-        const auto earlier_features = nominal_features(earlier);
-        if (current && earlier_features &&
-            has_support(compare(current->grammatical_case,
-                                earlier_features->grammatical_case))) {
-            return std::nullopt;
-        }
-        if (!current && category(earlier) == category(candidate)) {
-            return std::nullopt;
-        }
+    if (compound_uncoupled(lattice, partial, assigned_token)) {
+        return "H012";
     }
-    return "H007";
+    return std::nullopt;
 }
 
 [[nodiscard]] bool
@@ -1762,38 +1714,14 @@ candidate_supports_case(const Candidate &candidate,
 
 [[nodiscard]] std::optional<std::string_view>
 forward_violation(const Lattice &lattice, const Domains &domains,
-                  const PartialAssignment &partial, const bool fragment,
-                  std::uint64_t &checks) {
-    if (!fragment) {
-        bool possible_finite{};
-        for (std::size_t token = 0; token < partial.size() && !possible_finite;
-             ++token) {
-            if (partial[token]) {
-                ++checks;
-                possible_finite =
-                    is_finite(lattice.candidates[token][*partial[token]]);
-                continue;
-            }
-            for (std::size_t candidate = 0; candidate < domains[token].size();
-                 ++candidate) {
-                if (!domains[token][candidate]) {
-                    continue;
-                }
-                ++checks;
-                if (is_finite(lattice.candidates[token][candidate])) {
-                    possible_finite = true;
-                    break;
-                }
-            }
-        }
-        if (!possible_finite) {
-            return "H002";
-        }
-    }
-
+                  const PartialAssignment &partial, std::uint64_t &checks) {
     for (std::size_t token = 0; token < partial.size(); ++token) {
         if (!partial[token]) {
             continue;
+        }
+        ++checks;
+        if (compound_uncoupled(lattice, partial, token)) {
+            return "H012";
         }
         const auto &value = lattice.candidates[token][*partial[token]];
         if (const auto *preposition =
@@ -1803,54 +1731,16 @@ forward_violation(const Lattice &lattice, const Domains &domains,
                                    preposition->governs, checks)) {
             return "H005";
         }
-        if (value.enclitic_que) {
-            bool supported{};
-            const auto current = nominal_features(value);
-            for (std::size_t previous = 0; previous < token && !supported;
-                 ++previous) {
-                if (partial[previous]) {
-                    ++checks;
-                    const auto &earlier =
-                        lattice.candidates[previous][*partial[previous]];
-                    const auto earlier_features = nominal_features(earlier);
-                    supported = current && earlier_features
-                                    ? has_support(compare(
-                                          current->grammatical_case,
-                                          earlier_features->grammatical_case))
-                                    : category(earlier) == category(value);
-                    continue;
-                }
-                for (std::size_t candidate = 0;
-                     candidate < domains[previous].size(); ++candidate) {
-                    if (!domains[previous][candidate]) {
-                        continue;
-                    }
-                    ++checks;
-                    const auto &earlier =
-                        lattice.candidates[previous][candidate];
-                    const auto earlier_features = nominal_features(earlier);
-                    supported = current && earlier_features
-                                    ? has_support(compare(
-                                          current->grammatical_case,
-                                          earlier_features->grammatical_case))
-                                    : category(earlier) == category(value);
-                    if (supported) {
-                        break;
-                    }
-                }
-            }
-            if (!supported) {
-                return "H007";
-            }
-        }
     }
     return std::nullopt;
 }
 
-void enumerate_incremental_recursive(
-    const Lattice &lattice, const RelationLattice &relations,
-    const Domains &domains, const bool fragment, const std::size_t token,
-    PartialAssignment &partial, Enumeration &result) {
+void enumerate_incremental_recursive(const Lattice &lattice,
+                                     const RelationLattice &relations,
+                                     const Domains &domains,
+                                     const std::size_t token,
+                                     PartialAssignment &partial,
+                                     Enumeration &result) {
     if (token == domains.size()) {
         ++result.states;
         ++result.complete;
@@ -1858,8 +1748,8 @@ void enumerate_incremental_recursive(
         for (std::size_t index = 0; index < partial.size(); ++index) {
             assignment[index] = *partial[index];
         }
-        const auto violation = first_violation(lattice, relations, assignment,
-                                               fragment, result.checks);
+        const auto violation =
+            first_violation(lattice, relations, assignment, result.checks);
         if (violation) {
             ++result.rejections[std::string{*violation}];
             ++result.backtracks;
@@ -1881,8 +1771,7 @@ void enumerate_incremental_recursive(
             ++result.backtracks;
         } else {
             enumerate_incremental_recursive(lattice, relations, domains,
-                                            fragment, token + 1U, partial,
-                                            result);
+                                            token + 1U, partial, result);
         }
         partial[token].reset();
     }
@@ -1890,18 +1779,17 @@ void enumerate_incremental_recursive(
 
 [[nodiscard]] Enumeration
 enumerate_incremental(const Lattice &lattice, const RelationLattice &relations,
-                      const Domains &domains, const bool fragment) {
+                      const Domains &domains) {
     Enumeration result;
     PartialAssignment partial(domains.size());
-    enumerate_incremental_recursive(lattice, relations, domains, fragment, 0U,
-                                    partial, result);
+    enumerate_incremental_recursive(lattice, relations, domains, 0U, partial,
+                                    result);
     return result;
 }
 
 void enumerate_mrv_recursive(const Lattice &lattice,
                              const RelationLattice &relations,
-                             const Domains &domains, const bool fragment,
-                             PartialAssignment &partial,
+                             const Domains &domains, PartialAssignment &partial,
                              const std::size_t assigned, Enumeration &result) {
     if (assigned == partial.size()) {
         ++result.states;
@@ -1910,8 +1798,8 @@ void enumerate_mrv_recursive(const Lattice &lattice,
         for (std::size_t token = 0; token < partial.size(); ++token) {
             assignment[token] = *partial[token];
         }
-        const auto violation = first_violation(lattice, relations, assignment,
-                                               fragment, result.checks);
+        const auto violation =
+            first_violation(lattice, relations, assignment, result.checks);
         if (violation) {
             ++result.rejections[std::string{*violation}];
             ++result.backtracks;
@@ -1943,13 +1831,13 @@ void enumerate_mrv_recursive(const Lattice &lattice,
         }
         ++result.states;
         partial[*selected] = candidate;
-        if (const auto violation = forward_violation(lattice, domains, partial,
-                                                     fragment, result.checks)) {
+        if (const auto violation =
+                forward_violation(lattice, domains, partial, result.checks)) {
             ++result.rejections[std::string{*violation}];
             ++result.backtracks;
         } else {
-            enumerate_mrv_recursive(lattice, relations, domains, fragment,
-                                    partial, assigned + 1U, result);
+            enumerate_mrv_recursive(lattice, relations, domains, partial,
+                                    assigned + 1U, result);
         }
         partial[*selected].reset();
     }
@@ -1958,11 +1846,10 @@ void enumerate_mrv_recursive(const Lattice &lattice,
 [[nodiscard]] Enumeration
 enumerate_mrv_forward_checking(const Lattice &lattice,
                                const RelationLattice &relations,
-                               const Domains &domains, const bool fragment) {
+                               const Domains &domains) {
     Enumeration result;
     PartialAssignment partial(domains.size());
-    enumerate_mrv_recursive(lattice, relations, domains, fragment, partial, 0U,
-                            result);
+    enumerate_mrv_recursive(lattice, relations, domains, partial, 0U, result);
     return result;
 }
 
@@ -2041,7 +1928,34 @@ void add_score_reason(std::vector<ScoreReason> *const reasons,
                          "token " + std::to_string(token) +
                              " finite-clause-anchor");
     }
+    if (candidate.probability) {
+        const double delta =
+            crf_score_weight *
+            std::log(std::max(*candidate.probability, crf_probability_floor));
+        score += delta;
+        add_score_reason(reasons, "S018", delta,
+                         "token " + std::to_string(token) + " crf-marginal");
+    }
     return score;
+}
+
+// `-que` normally joins its host to an earlier item of the same case or kind.
+// It also joins whole clauses and is frozen in words such as "neque", so a
+// missing partner only lowers the score.
+[[nodiscard]] bool enclitic_unsupported(const Lattice &lattice,
+                                        const Assignment &assignment,
+                                        const std::size_t token) {
+    const auto &enclitic = lattice.candidates[token][assignment[token]];
+    if (!enclitic.enclitic_que) {
+        return false;
+    }
+    for (std::size_t earlier = 0; earlier < token; ++earlier) {
+        if (has_support(coordination_compatibility(
+                enclitic, lattice.candidates[earlier][assignment[earlier]]))) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // Local inspection fallback: retain only the most promising partial
@@ -2049,15 +1963,28 @@ void add_score_reason(std::vector<ScoreReason> *const reasons,
 [[nodiscard]] Enumeration enumerate_beam(const Lattice &lattice,
                                          const RelationLattice &relations,
                                          const Domains &domains,
-                                         const bool fragment,
                                          const std::size_t width,
                                          const bool record_rejections) {
     struct State final {
         Assignment choices;
         double score{};
+        bool has_finite{};
+        // Score plus the penalties the prefix can no longer escape.
+        double rank{};
     };
+    std::vector<bool> finite_remains(domains.size() + 1U);
+    for (std::size_t token = domains.size(); token-- > 0U;) {
+        bool possible = finite_remains[token + 1U];
+        for (std::size_t candidate = 0; candidate < domains[token].size();
+             ++candidate) {
+            possible =
+                possible || (domains[token][candidate] &&
+                             is_finite(lattice.candidates[token][candidate]));
+        }
+        finite_remains[token] = possible;
+    }
     Enumeration result;
-    std::vector<State> beam{{.choices = {}, .score = 0.0}};
+    std::vector<State> beam(1U);
     PartialAssignment partial(domains.size());
     for (std::size_t token = 0; token < domains.size(); ++token) {
         std::vector<State> next;
@@ -2074,10 +2001,19 @@ void add_score_reason(std::vector<ScoreReason> *const reasons,
                 partial[token] = candidate;
                 State extended = state;
                 extended.choices.push_back(candidate);
-                extended.score += candidate_score(
-                    lattice.candidates[token][candidate], token, nullptr);
-                const auto violation = forward_violation(
-                    lattice, domains, partial, fragment, result.checks);
+                const auto &value = lattice.candidates[token][candidate];
+                extended.score += candidate_score(value, token, nullptr);
+                if (enclitic_unsupported(lattice, extended.choices, token)) {
+                    extended.score += unsupported_enclitic_penalty;
+                }
+                extended.has_finite = state.has_finite || is_finite(value);
+                extended.rank = extended.score;
+                if (lattice.mode == GrammarMode::complete_clause &&
+                    !extended.has_finite && !finite_remains[token + 1U]) {
+                    extended.rank += missing_finite_penalty;
+                }
+                const auto violation =
+                    forward_violation(lattice, domains, partial, result.checks);
                 if (violation) {
                     ++result.rejections[std::string{*violation}];
                     ++result.backtracks;
@@ -2085,7 +2021,7 @@ void add_score_reason(std::vector<ScoreReason> *const reasons,
                         result.rejected_states.push_back(
                             {.prefix = std::move(extended.choices),
                              .reason = std::string{*violation},
-                             .partial_score = extended.score});
+                             .partial_score = extended.rank});
                     }
                     continue;
                 }
@@ -2095,10 +2031,10 @@ void add_score_reason(std::vector<ScoreReason> *const reasons,
         for (std::size_t previous = 0; previous <= token; ++previous) {
             partial[previous].reset();
         }
-        std::ranges::stable_sort(next, [](const State &left,
-                                          const State &right) {
-            return left.score > right.score;
-        });
+        std::ranges::stable_sort(next,
+                                 [](const State &left, const State &right) {
+                                     return left.rank > right.rank;
+                                 });
         if (next.size() > width) {
             result.beam_score_pruned += next.size() - width;
             if (record_rejections) {
@@ -2106,7 +2042,7 @@ void add_score_reason(std::vector<ScoreReason> *const reasons,
                     result.rejected_states.push_back(
                         {.prefix = std::move(next[index].choices),
                          .reason = "beam-score-limit",
-                         .partial_score = next[index].score});
+                         .partial_score = next[index].rank});
                 }
             }
             next.resize(width);
@@ -2121,9 +2057,8 @@ void add_score_reason(std::vector<ScoreReason> *const reasons,
             continue;
         }
         ++result.complete;
-        const auto violation = first_violation(lattice, relations,
-                                               state.choices, fragment,
-                                               result.checks);
+        const auto violation =
+            first_violation(lattice, relations, state.choices, result.checks);
         if (violation) {
             ++result.rejections[std::string{*violation}];
             ++result.backtracks;
@@ -2131,7 +2066,7 @@ void add_score_reason(std::vector<ScoreReason> *const reasons,
                 result.rejected_states.push_back(
                     {.prefix = std::move(state.choices),
                      .reason = std::string{*violation},
-                     .partial_score = state.score});
+                     .partial_score = state.rank});
             }
         } else {
             result.valid.push_back(std::move(state.choices));
@@ -2149,6 +2084,22 @@ assignment_score(const Lattice &lattice, const Assignment &assignment,
     for (std::size_t token = 0; token < assignment.size(); ++token) {
         score += candidate_score(lattice.candidates[token][assignment[token]],
                                  token, reasons);
+    }
+    if (lattice.mode == GrammarMode::complete_clause &&
+        std::ranges::none_of(choice, [](const Candidate *candidate) {
+            return is_finite(*candidate);
+        })) {
+        score += missing_finite_penalty;
+        add_score_reason(reasons, "S016", missing_finite_penalty,
+                         "complete clause without finite predicate");
+    }
+    for (std::size_t token = 0; token < assignment.size(); ++token) {
+        if (enclitic_unsupported(lattice, assignment, token)) {
+            score += unsupported_enclitic_penalty;
+            add_score_reason(reasons, "S017", unsupported_enclitic_penalty,
+                             "token " + std::to_string(token) +
+                                 " enclitic without coordinated partner");
+        }
     }
     // Experimental preferences have their own IDs; they do not overload the
     // S004/S005/S008 definitions frozen in ROADMAP.md.
@@ -2498,40 +2449,45 @@ relation_candidate_choice(const Lattice &lattice,
     return result;
 }
 
+// First finite verb; a verbless clause falls back to its first nominative,
+// then its first nominal, then its first token.
+[[nodiscard]] std::optional<std::size_t>
+clause_root(const std::vector<const Candidate *> &choice) {
+    std::optional<std::size_t> nominative;
+    std::optional<std::size_t> nominal;
+    for (std::size_t token = 0; token < choice.size(); ++token) {
+        if (is_finite(*choice[token])) {
+            return token;
+        }
+        if (!is_noun_like(*choice[token])) {
+            continue;
+        }
+        if (!nominal) {
+            nominal = token;
+        }
+        const auto features = nominal_features(*choice[token]);
+        if (!nominative && features &&
+            features->grammatical_case == words::GrammaticalCase::nominative) {
+            nominative = token;
+        }
+    }
+    if (nominative) {
+        return nominative;
+    }
+    if (nominal) {
+        return nominal;
+    }
+    return choice.empty() ? std::nullopt : std::optional<std::size_t>{0U};
+}
+
 [[nodiscard]] std::vector<Relation> dependency_relations(
     const Lattice &lattice, const RelationLattice &relation_lattice,
-    const Assignment &assignment, const bool fragment,
+    const Assignment &assignment,
     std::vector<const RelationCandidate *> *const selected = nullptr) {
     const auto choice = resolve(lattice, assignment);
     std::vector<Relation> relations;
     relations.reserve(choice.size());
-    std::optional<std::size_t> root;
-    for (std::size_t token = 0; token < choice.size(); ++token) {
-        if (is_finite(*choice[token])) {
-            root = token;
-            break;
-        }
-    }
-    if (!root && fragment && !choice.empty()) {
-        for (std::size_t token = 0; token < choice.size(); ++token) {
-            const auto features = nominal_features(*choice[token]);
-            if (is_noun_like(*choice[token]) && features &&
-                features->grammatical_case ==
-                    words::GrammaticalCase::nominative) {
-                root = token;
-                break;
-            }
-        }
-        for (std::size_t token = 0; token < choice.size(); ++token) {
-            if (!root && is_noun_like(*choice[token])) {
-                root = token;
-                break;
-            }
-        }
-        if (!root) {
-            root = 0U;
-        }
-    }
+    const auto root = clause_root(choice);
     if (!root) {
         return {};
     }
@@ -2748,6 +2704,11 @@ build_attachment_slots(const Lattice &lattice, const RelationLattice &relations,
                 slot.relation_indices.push_back(index);
             }
         }
+        // Unlike H005, an enclitic may legitimately lack a partner.
+        if (slot.relation_indices.empty() &&
+            *required_kind == RelationCandidateKind::coordination) {
+            continue;
+        }
         slots.push_back(std::move(slot));
     }
 
@@ -2831,12 +2792,13 @@ enumerate_attachments(const Lattice &lattice, const RelationLattice &relations,
     return result;
 }
 
-[[nodiscard]] std::vector<std::size_t> projected_attachment_indices(
-    const Lattice &lattice, const RelationLattice &relations,
-    const Assignment &assignment, const bool fragment) {
+[[nodiscard]] std::vector<std::size_t>
+projected_attachment_indices(const Lattice &lattice,
+                             const RelationLattice &relations,
+                             const Assignment &assignment) {
     std::vector<const RelationCandidate *> selected;
-    static_cast<void>(dependency_relations(lattice, relations, assignment,
-                                           fragment, &selected));
+    static_cast<void>(
+        dependency_relations(lattice, relations, assignment, &selected));
     std::vector<std::size_t> indices;
     indices.reserve(selected.size());
     for (const auto *relation : selected) {
@@ -2929,6 +2891,14 @@ build_dependency_arc_domains(const Lattice &lattice,
             finite_tokens.push_back(token);
         }
     }
+    // Without a finite verb, dependents attach to the projection's root.
+    const bool verbless = finite_tokens.empty();
+    auto predicate_tokens = finite_tokens;
+    if (verbless) {
+        if (const auto root = clause_root(choice)) {
+            predicate_tokens.push_back(*root);
+        }
+    }
 
     for (std::size_t dependent = 0; dependent < choice.size(); ++dependent) {
         const auto &candidate = *choice[dependent];
@@ -2982,7 +2952,9 @@ build_dependency_arc_domains(const Lattice &lattice,
                         "H007-enclitic-coordination");
                 }
             }
-            continue;
+            if (!domain.empty()) {
+                continue;
+            }
         }
 
         if (lattice.tokens[dependent].lookup == "quam" &&
@@ -2998,7 +2970,10 @@ build_dependency_arc_domains(const Lattice &lattice,
                                    "coordination-marker");
             }
         } else if (candidate.part == words::PartOfSpeech::adverb) {
-            for (const auto head : finite_tokens) {
+            for (const auto head : predicate_tokens) {
+                if (head == dependent) {
+                    continue;
+                }
                 add_dependency_arc(domain, dependent, head, "advmod",
                                    6.0 - distance_penalty(dependent, head),
                                    "adverb-to-predicate");
@@ -3018,7 +2993,7 @@ build_dependency_arc_domains(const Lattice &lattice,
                                        7.0 - distance_penalty(dependent, head),
                                        "nominal-agreement");
                 }
-                if (is_finite(*choice[head])) {
+                if (std::ranges::contains(predicate_tokens, head)) {
                     const bool copular =
                         choice[head]->verb_kind == words::VerbKind::to_be ||
                         choice[head]->verb_kind ==
@@ -3044,7 +3019,10 @@ build_dependency_arc_domains(const Lattice &lattice,
                         distance_penalty(dependent, comparison->governor.token),
                     "H011-comparison-standard");
             }
-            for (const auto head : finite_tokens) {
+            for (const auto head : predicate_tokens) {
+                if (head == dependent) {
+                    continue;
+                }
                 const auto *government = find_selected_relation(
                     relations, assignment, RelationCandidateKind::verb_argument,
                     head, dependent);
@@ -3106,7 +3084,10 @@ build_dependency_arc_domains(const Lattice &lattice,
                 }
             }
         } else {
-            for (const auto head : finite_tokens) {
+            for (const auto head : predicate_tokens) {
+                if (head == dependent) {
+                    continue;
+                }
                 add_dependency_arc(domain, dependent, head,
                                    category(candidate) == Category::nonfinite
                                        ? "xcomp"
@@ -3118,10 +3099,11 @@ build_dependency_arc_domains(const Lattice &lattice,
             }
         }
 
-        if (fragment) {
+        if (fragment || verbless) {
             const double root_score = is_noun_like(candidate) ? 8.0 : 1.0;
-            add_dependency_arc(domain, dependent, std::nullopt, "root",
-                               root_score, "fragment-root");
+            add_dependency_arc(
+                domain, dependent, std::nullopt, "root", root_score,
+                verbless && !fragment ? "verbless-root" : "fragment-root");
         }
         if (domain.empty()) {
             for (std::size_t head = 0; head < choice.size(); ++head) {
@@ -3290,10 +3272,8 @@ enumerate_dependency_trees(const Lattice &lattice,
 
 [[nodiscard]] std::string projected_tree_id(const Lattice &lattice,
                                             const RelationLattice &relations,
-                                            const Assignment &assignment,
-                                            const bool fragment) {
-    auto projected =
-        dependency_relations(lattice, relations, assignment, fragment);
+                                            const Assignment &assignment) {
+    auto projected = dependency_relations(lattice, relations, assignment);
     std::ranges::sort(projected, {}, &Relation::dependent);
     std::vector<DependencyArc> arcs;
     arcs.reserve(projected.size());
@@ -4195,9 +4175,8 @@ void populate_best(Result &result, const Lattice &lattice,
         result.strategy == Strategy::dependency_mst;
     if (dependency_strategy) {
         std::vector<const RelationCandidate *> selected_relations;
-        result.best_relations = dependency_relations(
-            lattice, relation_lattice, best,
-            fixture.mode == GrammarMode::fragment, &selected_relations);
+        result.best_relations = dependency_relations(lattice, relation_lattice,
+                                                     best, &selected_relations);
         result.relation_candidates_selected = selected_relations.size();
         for (const auto *relation : selected_relations) {
             result.best_relation_candidates.push_back(
@@ -4228,8 +4207,7 @@ void populate_best(Result &result, const Lattice &lattice,
         }
         if (dependency_strategy) {
             ranked.relations =
-                dependency_relations(lattice, relation_lattice, assignment,
-                                     fixture.mode == GrammarMode::fragment);
+                dependency_relations(lattice, relation_lattice, assignment);
         }
         result.morphology_nbest.push_back(std::move(ranked));
         if (!result.preferred_lemma_rank && result.preferred_lemmas_declared &&
@@ -4250,8 +4228,7 @@ void populate_best(Result &result, const Lattice &lattice,
             result.dependency_gold_declared &&
             matches_morphology_gold(lattice, assignment, fixture) &&
             matches_dependency_gold(
-                dependency_relations(lattice, relation_lattice, assignment,
-                                     fixture.mode == GrammarMode::fragment),
+                dependency_relations(lattice, relation_lattice, assignment),
                 fixture)) {
             result.dependency_gold_survives = true;
             result.dependency_gold_rank = static_cast<std::uint64_t>(rank + 1U);
@@ -4761,10 +4738,19 @@ std::vector<Fixture> load_corpus(const std::filesystem::path &path) {
 Experiment::Experiment(const words::Engine &engine,
                        const std::uint64_t max_product,
                        const words::AnalysisOptions analysis_options,
-                       const bool record_rejections)
+                       const bool record_rejections,
+                       const crf::Model *const model)
     : engine_{engine}, max_product_{max_product},
       analysis_options_{analysis_options},
-      record_rejections_{record_rejections} {}
+      record_rejections_{record_rejections}, model_{model} {}
+
+crf::Sentence crf::make_sentence(const words::Engine &engine,
+                                 const std::string_view text,
+                                 const words::AnalysisOptions options) {
+    auto lattice = build_lattice(engine, text, {}, options);
+    fill_unknown_tokens(lattice);
+    return crf_sentence(lattice);
+}
 
 Result Experiment::run(const Fixture &fixture, const Strategy strategy) const {
     const auto started = Clock::now();
@@ -4796,8 +4782,9 @@ Result Experiment::run(const Fixture &fixture, const Strategy strategy) const {
         result.dependency_gold_survives = false;
     }
 
-    const auto lattice = build_lattice(
-        engine_, fixture.text, fixture.lookup_overrides, analysis_options_);
+    auto lattice = build_lattice(engine_, fixture.text,
+                                 fixture.lookup_overrides, analysis_options_);
+    lattice.mode = fixture.mode;
     result.token_count = lattice.tokens.size();
     result.lookup_overrides = fixture.lookup_overrides;
     result.surface_tokens.reserve(lattice.tokens.size());
@@ -4829,6 +4816,21 @@ Result Experiment::run(const Fixture &fixture, const Strategy strategy) const {
             contains_empty_domain = true;
             result.diagnostics.push_back("unknown-token:" +
                                          lattice.tokens[token].surface);
+        }
+    }
+    // The morphology strategy reports the gap itself; every other strategy
+    // parses around it. `candidateCounts` keeps the honest zero either way.
+    if (contains_empty_domain && strategy != Strategy::morphology) {
+        fill_unknown_tokens(lattice);
+    }
+    if (model_ != nullptr && strategy != Strategy::morphology) {
+        const auto posterior = model_->infer(crf_sentence(lattice));
+        for (std::size_t token = 0; token < lattice.candidates.size();
+             ++token) {
+            for (auto &candidate : lattice.candidates[token]) {
+                candidate.probability =
+                    posterior.marginals[token][candidate.source_index];
+            }
         }
     }
     const auto product = raw_product(lattice);
@@ -4874,15 +4876,6 @@ Result Experiment::run(const Fixture &fixture, const Strategy strategy) const {
         return result;
     }
 
-    if (contains_empty_domain) {
-        result.status = "no-analysis";
-        result.rejections["H001"] = 1U;
-        result.elapsed_ns = static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() -
-                                                                 started)
-                .count());
-        return result;
-    }
     const auto relation_lattice = build_relation_lattice(lattice);
     result.relation_candidate_generation_performed = true;
     result.relation_candidates_generated = relation_lattice.candidates.size();
@@ -4908,8 +4901,7 @@ Result Experiment::run(const Fixture &fixture, const Strategy strategy) const {
     if (prefiltered) {
         if (uses_gac) {
             domains = gac_propagate(
-                lattice, relation_lattice,
-                fixture.mode == GrammarMode::fragment, result.removals,
+                lattice, relation_lattice, result.removals,
                 result.propagation_support_checks,
                 result.propagation_queue_pops, result.propagation_revisions,
                 uses_residues, result.propagation_residue_hits,
@@ -4917,14 +4909,23 @@ Result Experiment::run(const Fixture &fixture, const Strategy strategy) const {
                 result.propagation_residue_invalidations,
                 result.propagation_residue_candidate_checks);
         } else {
-            domains =
-                propagate(lattice, fixture.mode == GrammarMode::fragment,
-                          result.removals, result.propagation_support_checks,
-                          result.propagation_iterations);
+            domains = propagate(lattice, result.removals,
+                                result.propagation_support_checks,
+                                result.propagation_iterations);
         }
         result.domains_after_propagation = domain_counts(domains);
         const auto pruned = domain_product(domains);
         result.pruned_product = pruned.convert_to<std::string>();
+        // An emptied domain has no solution. Its zero product must not reach
+        // the exact enumerator, which would walk every prefix before it.
+        if (pruned == 0) {
+            result.status = "no-parse";
+            result.elapsed_ns = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    Clock::now() - started)
+                    .count());
+            return result;
+        }
         const bool local_beam =
             fixture.id == "ad-hoc" &&
             (strategy == Strategy::dependency_mst ||
@@ -4948,22 +4949,21 @@ Result Experiment::run(const Fixture &fixture, const Strategy strategy) const {
                             domain_product(domains) > max_product_;
     if (local_beam) {
         constexpr std::size_t beam_width{512U};
-        enumeration = enumerate_beam(
-            lattice, relation_lattice, domains, fragment,
-            static_cast<std::size_t>(std::min<std::uint64_t>(max_product_,
-                                                            beam_width)),
-            record_rejections_);
+        enumeration =
+            enumerate_beam(lattice, relation_lattice, domains,
+                           static_cast<std::size_t>(std::min<std::uint64_t>(
+                               max_product_, beam_width)),
+                           record_rejections_);
         result.diagnostics.push_back("approximate-beam-search:width=" +
                                      std::to_string(std::min<std::uint64_t>(
                                          max_product_, beam_width)));
     } else if (strategy == Strategy::incremental_dfs) {
-        enumeration =
-            enumerate_incremental(lattice, relation_lattice, domains, fragment);
+        enumeration = enumerate_incremental(lattice, relation_lattice, domains);
     } else if (strategy == Strategy::dfs_mrv_forward_checking) {
-        enumeration = enumerate_mrv_forward_checking(lattice, relation_lattice,
-                                                     domains, fragment);
+        enumeration =
+            enumerate_mrv_forward_checking(lattice, relation_lattice, domains);
     } else {
-        enumeration = enumerate(lattice, relation_lattice, domains, fragment);
+        enumeration = enumerate(lattice, relation_lattice, domains);
     }
     result.enumeration_constraint_checks = enumeration.checks;
     result.enumeration_partial_states = enumeration.states;
@@ -4998,8 +4998,7 @@ Result Experiment::run(const Fixture &fixture, const Strategy strategy) const {
     } else if (strategy == Strategy::dependency_projection) {
         for (const auto &assignment : enumeration.valid) {
             const auto relations =
-                dependency_relations(lattice, relation_lattice, assignment,
-                                     fixture.mode == GrammarMode::fragment);
+                dependency_relations(lattice, relation_lattice, assignment);
             if (!relations.empty()) {
                 accepted.push_back(assignment);
                 result.dependency_relations_emitted += relations.size();
@@ -5026,7 +5025,7 @@ Result Experiment::run(const Fixture &fixture, const Strategy strategy) const {
             }
             accepted.push_back(assignment);
             const auto projected = projected_attachment_indices(
-                lattice, relation_lattice, assignment, fragment);
+                lattice, relation_lattice, assignment);
             ++result.projected_analyses_checked;
             bool projection_found{};
             for (auto &analysis : attachments.analyses) {
@@ -5036,8 +5035,8 @@ Result Experiment::run(const Fixture &fixture, const Strategy strategy) const {
                 projection_found = projection_found || analysis == projected;
             }
             result.projected_analyses_in_search += projection_found;
-            const auto relations = dependency_relations(
-                lattice, relation_lattice, assignment, fragment);
+            const auto relations =
+                dependency_relations(lattice, relation_lattice, assignment);
             result.dependency_relations_emitted += relations.size();
         }
         if (attachment_budget_exceeded) {
@@ -5079,8 +5078,8 @@ Result Experiment::run(const Fixture &fixture, const Strategy strategy) const {
                 continue;
             }
             accepted.push_back(assignment);
-            const auto projection_id = projected_tree_id(
-                lattice, relation_lattice, assignment, fragment);
+            const auto projection_id =
+                projected_tree_id(lattice, relation_lattice, assignment);
             ++result.projected_trees_checked;
             bool projection_found{};
             std::optional<double> best_projective;
@@ -5231,14 +5230,14 @@ bool Experiment::self_test(const std::vector<Fixture> &fixtures,
     }
     {
         const Fixture budget_fixture{.id = "budget-after-propagation",
-                                     .text = "Veni",
-                                     .phenomenon = "finite-domain-pruning",
+                                     .text = "In urbe manet",
+                                     .phenomenon = "case-domain-pruning",
                                      .preferred_lemmas = {},
                                      .mode = GrammarMode::complete_clause,
                                      .lookup_overrides = {},
                                      .annotation = std::nullopt,
                                      .gold = std::nullopt};
-        const Experiment tiny_budget{engine_, 4U, analysis_options_};
+        const Experiment tiny_budget{engine_, 6U, analysis_options_};
         const auto cartesian =
             tiny_budget.run(budget_fixture, Strategy::cartesian_leaf_check);
         const auto worklist =
@@ -5248,17 +5247,17 @@ bool Experiment::self_test(const std::vector<Fixture> &fixtures,
         const auto cached =
             tiny_budget.run(budget_fixture, Strategy::gac_residue_cache);
         if (cartesian.status != "experiment-budget-exceeded" ||
-            worklist.status != "ok" || worklist.raw_product != "6" ||
-            worklist.pruned_product != "3" || gac.status != "ok" ||
-            gac.pruned_product != "3" || cached.status != "ok" ||
-            cached.pruned_product != "3") {
+            worklist.status != "ok" || worklist.raw_product != "12" ||
+            worklist.pruned_product != "6" || gac.status != "ok" ||
+            gac.pruned_product != "2" || cached.status != "ok" ||
+            cached.pruned_product != "2") {
             failure = "propagation was not allowed to run before its budget";
             return false;
         }
         if (cached.propagation_residue_hits == 0U ||
             cached.propagation_support_checks >=
                 gac.propagation_support_checks) {
-            failure = "GAC residue cache did not reuse the finite support";
+            failure = "GAC residue cache did not reuse a case support";
             return false;
         }
     }
@@ -5295,6 +5294,76 @@ bool Experiment::self_test(const std::vector<Fixture> &fixtures,
             paired == compound.morphology_nbest.end()) {
             failure = "core verbal compound was not preserved as head+aux";
             return false;
+        }
+    }
+    // Patterns attested in treebanks that earlier hard constraints rejected.
+    const auto contract = [&](const std::string_view text,
+                              const Strategy strategy) {
+        Fixture fixture;
+        fixture.id = "survival-contract";
+        fixture.text = std::string{text};
+        return run(fixture, strategy);
+    };
+    const auto has_reason = [](const Result &result,
+                               const std::string_view id) {
+        return std::ranges::any_of(
+            result.score_reasons,
+            [&](const ScoreReason &reason) { return reason.id == id; });
+    };
+    const auto single_rooted = [](const Result &result) {
+        return result.best_relations.size() == result.token_count &&
+               std::ranges::count_if(result.best_relations,
+                                     [](const Relation &relation) {
+                                         return !relation.head;
+                                     }) == 1;
+    };
+    for (const auto strategy :
+         {Strategy::dependency_projection, Strategy::dependency_tree_oracle,
+          Strategy::dependency_eisner, Strategy::dependency_mst}) {
+        const auto name = std::string{strategy_name(strategy)};
+        const auto verbless = contract("centum choros tritici", strategy);
+        if (verbless.status != "ok" || !has_reason(verbless, "S016") ||
+            !single_rooted(verbless)) {
+            failure = name + ": verbless clause was not kept and penalized";
+            return false;
+        }
+        // The accusative host has no earlier accusative: `-que` joins clauses.
+        const auto clausal = contract("Venit puellamque vidit", strategy);
+        if (clausal.status != "ok" || !has_reason(clausal, "S017") ||
+            !single_rooted(clausal)) {
+            failure = name + ": clause-level -que was not kept and penalized";
+            return false;
+        }
+        const auto unknown = contract("In Capharnaum venit", strategy);
+        if (unknown.status != "ok" || !single_rooted(unknown) ||
+            unknown.best_analysis.size() != 3U ||
+            unknown.best_analysis[0].part != "preposition" ||
+            unknown.best_analysis[1].derivation != "unknown-token" ||
+            std::ranges::find(unknown.diagnostics,
+                              "unknown-token:Capharnaum") ==
+                unknown.diagnostics.end()) {
+            failure = name + ": unknown word discarded the sentence";
+            return false;
+        }
+        // A preposition with no possible complement empties its domain. The
+        // zero product must stop the search before any enumeration.
+        const auto emptied = contract("In venit", strategy);
+        if (emptied.status != "no-parse" || emptied.pruned_product != "0" ||
+            emptied.enumeration_partial_states != 0U) {
+            failure = name + ": emptied domain reached the enumerator";
+            return false;
+        }
+    }
+    {
+        const auto lattice =
+            build_lattice(engine_, "quae loco sequitur", {}, analysis_options_);
+        for (const auto &candidates : lattice.candidates) {
+            auto merged = candidates;
+            merge_equivalent_candidates(merged);
+            if (candidates.empty() || merged.size() != candidates.size()) {
+                failure = "lattice repeats an equivalent candidate";
+                return false;
+            }
         }
     }
     for (const auto &fixture : fixtures) {
@@ -5367,19 +5436,9 @@ bool Experiment::self_test(const std::vector<Fixture> &fixtures,
                       ": Track A strategy differs extensionally from cartesian";
             return false;
         }
-        if (fixture.phenomenon.starts_with("H002-") &&
-            !gac.removals.contains("H002")) {
-            failure = fixture.id + ": GAC did not expose H002 pruning";
-            return false;
-        }
         if (fixture.phenomenon.starts_with("H005-") &&
             !gac.removals.contains("H005")) {
             failure = fixture.id + ": GAC did not expose H005 pruning";
-            return false;
-        }
-        if (fixture.phenomenon.starts_with("H007-") &&
-            !gac.removals.contains("H007")) {
-            failure = fixture.id + ": GAC did not expose H007 pruning";
             return false;
         }
         if (fixture.id == "preposition-in-ablative" &&
@@ -5813,7 +5872,7 @@ std::string to_json(const Result &result, const bool include_morphology_nbest,
             };
         };
     const auto choice_json = [&feature_json](const AnalysisChoice &choice) {
-        return Json{
+        Json output{
             {"token", choice.token},
             {"candidate", choice.candidate},
             {"lemma", choice.lemma},
@@ -5830,6 +5889,10 @@ std::string to_json(const Result &result, const bool include_morphology_nbest,
              {{"role", choice.span_role},
               {"partner", choice.span_partner ? Json(*choice.span_partner)
                                               : Json(nullptr)}}}};
+        if (choice.probability) {
+            output["probability"] = *choice.probability;
+        }
+        return output;
     };
     Json output{
         {"schema", result.schema},

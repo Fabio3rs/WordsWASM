@@ -1,3 +1,4 @@
+#include "lattice_crf.hpp"
 #include "parser.hpp"
 
 #include "words/engine.hpp"
@@ -37,6 +38,7 @@ struct Options final {
     std::filesystem::path database{PARSERS_INVESTIGATION_WWDB_PATH};
     std::filesystem::path corpus{PARSERS_INVESTIGATION_CORPUS_PATH};
     std::string dataset_id{PARSERS_INVESTIGATION_DATASET_ID};
+    std::optional<std::filesystem::path> crf_model;
     std::optional<std::string> text;
     std::optional<parsers::Strategy> strategy;
     bool corpus_explicit{};
@@ -91,6 +93,12 @@ parse_options(const int argc, char *const argv[]) {
                 return std::unexpected(std::move(value.error()));
             }
             options.dataset_id = *value;
+        } else if (argument == "--crf-model") {
+            auto value = require_value();
+            if (!value) {
+                return std::unexpected(std::move(value.error()));
+            }
+            options.crf_model = *value;
         } else if (argument == "--corpus") {
             auto value = require_value();
             if (!value) {
@@ -226,6 +234,8 @@ void usage(std::ostream &output) {
            "  --corpus FILE             use a v2 JSON or legacy TSV corpus; "
            "with --text, find an exact matching fixture for gold\n"
            "  --database FILE           load another full or search WWDB\n"
+           "  --crf-model FILE          rank with a model trained by "
+           "parsers_crf\n"
            "  --dataset-id ID           dataset identifier for the WWDB\n"
            "  --max-product N           exact-enumeration safety budget\n"
            "  --orthography MODE        disabled, classical-only, or "
@@ -312,7 +322,8 @@ void print_inspection(const parsers::Result &result) {
                 std::cout << ", " << choice.morphology;
             }
             std::cout << ")";
-            if (choice.token < result.candidate_counts.size()) {
+            if (choice.token < result.candidate_counts.size() &&
+                result.candidate_counts[choice.token] != 0U) {
                 std::cout << " [candidato " << choice.candidate + 1U << '/'
                           << result.candidate_counts[choice.token] << ']';
             }
@@ -406,9 +417,13 @@ int main(const int argc, char *argv[]) try {
                   << engine.error().message << '\n';
         return 3;
     }
-    const parsers::Experiment experiment{**engine, options->max_product,
-                                         options->analysis_options,
-                                         options->include_rejections};
+    std::optional<parsers::crf::Model> model;
+    if (options->crf_model) {
+        model = parsers::crf::Model::load(*options->crf_model);
+    }
+    const parsers::Experiment experiment{
+        **engine, options->max_product, options->analysis_options,
+        options->include_rejections, model ? &*model : nullptr};
     std::vector<parsers::Fixture> fixtures;
     if (options->text) {
         if (options->corpus_explicit) {

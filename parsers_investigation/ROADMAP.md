@@ -482,17 +482,22 @@ são somados na mesma coluna.
 | ID | Regra inicial |
 |---|---|
 | H001 | Todo token lexical precisa ser consumido exatamente uma vez. |
-| H002 | Toda oração completa possui um predicado finito, salvo fixture explicitamente fragmentária. |
 | H003 | Sujeito explícito concorda com pessoa e número do verbo; sujeito nulo é permitido. |
 | H004 | Adjetivo atributivo concorda em caso, número e gênero com o núcleo. |
 | H005 | Preposição com regência conhecida aceita o caso exigido. |
 | H006 | Se uma aresta candidata liga argumento a verbo com regência conhecida, seu caso deve ser compatível. A ausência global do complemento não é rejeição dura sem frame de obrigatoriedade. |
-| H007 | `-que` participa de uma coordenação e inicia o segundo membro segundo o escopo candidato. |
 | H008 | NPs coordenados sob a mesma função externa unificam caso; número e gênero não são unificados automaticamente. |
 | H009 | Features ausentes e features `unknown` não são tratadas como fatos positivos. |
 | H010 | Um estado compartilhado conserva o ambiente completo de features e exigências ainda abertas. |
 | H011 | Se uma aresta candidata liga um comparativo ao segundo termo, este fica no ablativo sem `quam`; com um marcador `quam` selecionado, conserva o caso do primeiro termo. |
 | H012 | Uma escolha de composto verbal e sua escolha auxiliar ocupam tokens adjacentes e só podem sobreviver como o mesmo par acoplado. |
+
+H002 (predicado finito obrigatório) e H007 (`-que` exige um membro anterior
+compatível) deixaram de ser duras. Medidas em PROIEL, Perseus e ITTB, rejeitavam
+de 4% a 9% das frases cuja análise correta estava no lattice: orações sem verbo
+finito, `-que` entre orações e formas como `neque`, `cumque` e `uterque`. Agora
+são as preferências S016 e S017. H007 continua identificando a relação candidata
+`coordination`.
 
 ### Brandas
 
@@ -512,6 +517,9 @@ são somados na mesma coluna.
 | S012 | Cobertura por predicado finito e sujeito explícito compatível. |
 | S013 | Cópula reconhecida pelo tipo lexical do verbo. |
 | S015 | Segundo termo da comparação licenciado por H011. |
+| S016 | Penalidade: oração completa sem predicado finito. |
+| S017 | Penalidade: `-que` sem membro anterior compatível. |
+| S018 | Log da probabilidade marginal do CRF; só existe com `--crf-model` ([CRF.md](CRF.md)). |
 
 Os pesos iniciais são experimentais. Antes de introduzir beam search, o
 executor deve conseguir enumerar todos os sobreviventes das microfixtures.

@@ -102,7 +102,8 @@
         "part": {"type": "string", "minLength": 1},
         "morphology": {"type": "string", "minLength": 1},
         "features": {"type": "object"},
-        "derivation": {"enum": ["regular", "unique", "productive-derivation", "orthographic-rewrite", "syncope", "artificial-roman-numeral", "verbal-compound", "compound-auxiliary"]},
+        "derivation": {"enum": ["regular", "unique", "productive-derivation", "orthographic-rewrite", "syncope", "artificial-roman-numeral", "verbal-compound", "compound-auxiliary", "unknown-token"]},
+        "probability": {"type": "number", "minimum": 0, "maximum": 1},
         "assessment": {
           "type": "object",
           "required": ["generatedByWhitaker", "whitakerTrimCompatible", "whitakerTrimReasons", "notices"]

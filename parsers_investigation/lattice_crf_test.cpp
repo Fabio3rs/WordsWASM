@@ -1,0 +1,245 @@
+#include "lattice_crf.hpp"
+#include "treebank.hpp"
+
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <ranges>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+namespace crf = parsers::crf;
+namespace treebank = parsers::treebank;
+
+void require(const bool condition, const std::string_view message) {
+    if (!condition) {
+        throw std::runtime_error{std::string{message}};
+    }
+}
+
+[[nodiscard]] bool near(const double left, const double right,
+                        const double tolerance = 1.0e-9) {
+    return std::abs(left - right) < tolerance;
+}
+
+[[nodiscard]] crf::Candidate noun(const std::string_view lemma,
+                                  const words::GrammaticalCase value) {
+    crf::Candidate candidate;
+    candidate.part = words::PartOfSpeech::noun;
+    candidate.lemma = lemma;
+    candidate.features.grammatical_case = value;
+    candidate.features.number = words::GrammaticalNumber::singular;
+    candidate.features.gender = words::Gender::feminine;
+    return candidate;
+}
+
+[[nodiscard]] crf::Candidate verb(const std::string_view lemma,
+                                  const words::Mood mood) {
+    crf::Candidate candidate;
+    candidate.part = words::PartOfSpeech::verb;
+    candidate.lemma = lemma;
+    candidate.features.mood = mood;
+    candidate.features.tense = words::Tense::present;
+    candidate.features.number = words::GrammaticalNumber::singular;
+    candidate.features.person = words::Person::third;
+    return candidate;
+}
+
+[[nodiscard]] crf::Candidate preposition(const std::string_view lemma,
+                                         const words::GrammaticalCase value) {
+    crf::Candidate candidate;
+    candidate.part = words::PartOfSpeech::preposition;
+    candidate.lemma = lemma;
+    candidate.features.governs_case = value;
+    return candidate;
+}
+
+// The noun is ambiguous; only the case the preposition governs decides it.
+[[nodiscard]] crf::Example example(const std::string_view place,
+                                   const bool motion) {
+    using enum words::GrammaticalCase;
+    crf::Example result;
+    result.sentence = {
+        {.form = motion ? "ad" : "ab",
+         .candidates = {preposition(motion ? "ad" : "ab",
+                                    motion ? accusative : ablative)}},
+        {.form = std::string{place},
+         .candidates = {noun(place, ablative), noun(place, accusative)}},
+        {.form = "currit",
+         .candidates = {verb("curro", words::Mood::indicative),
+                        verb("curro", words::Mood::subjunctive)}}};
+    result.gold = {{true}, {!motion, motion}, {true, false}};
+    return result;
+}
+
+[[nodiscard]] std::vector<crf::Example> examples() {
+    std::vector<crf::Example> result;
+    for (const auto *place : {"urbe", "silua", "aula", "uia", "terra"}) {
+        result.push_back(example(place, true));
+        result.push_back(example(place, false));
+    }
+    return result;
+}
+
+// Every coupled path, enumerated: the definition the recursions must match.
+void check_against_enumeration(const crf::Model &model,
+                               const crf::Sentence &sentence) {
+    const auto posterior = model.infer(sentence);
+    std::vector<std::size_t> path(sentence.size());
+    std::vector<std::vector<double>> expected;
+    for (const auto &token : sentence) {
+        expected.emplace_back(token.candidates.size());
+    }
+    double partition{};
+    double best{-std::numeric_limits<double>::infinity()};
+    for (bool done{}; !done;) {
+        const auto score = model.path_score(sentence, path);
+        best = std::max(best, score);
+        partition += std::exp(score);
+        for (std::size_t token = 0; token < path.size(); ++token) {
+            expected[token][path[token]] += std::exp(score);
+        }
+        done = true;
+        for (std::size_t token = 0; token < path.size(); ++token) {
+            if (++path[token] < sentence[token].candidates.size()) {
+                done = false;
+                break;
+            }
+            path[token] = 0U;
+        }
+    }
+    for (std::size_t token = 0; token < path.size(); ++token) {
+        for (std::size_t index = 0; index < expected[token].size(); ++index) {
+            require(near(posterior.marginals[token][index],
+                         expected[token][index] / partition),
+                    "marginals differ from enumeration");
+        }
+    }
+    require(near(model.path_score(sentence, posterior.best), best),
+            "Viterbi path is not optimal");
+}
+
+void test_model() {
+    const auto data = examples();
+    crf::TrainingOptions options;
+    options.epochs = 12U;
+    const auto model = crf::Model::train(data, options);
+    require(model.weight_count() > 0U, "training left no weights");
+
+    // Unseen noun: only grammar can decide.
+    for (const bool motion : {true, false}) {
+        const auto unseen = example("insula", motion);
+        const auto posterior = model.infer(unseen.sentence);
+        for (std::size_t token = 0; token < unseen.gold.size(); ++token) {
+            require(unseen.gold[token][posterior.best[token]],
+                    "failed to generalize to an unseen noun");
+        }
+        check_against_enumeration(model, unseen.sentence);
+    }
+
+    const auto again = crf::Model::train(data, options);
+    const auto sentence = example("urbe", true).sentence;
+    require(model.infer(sentence).marginals == again.infer(sentence).marginals,
+            "training is not deterministic");
+
+    const auto path = std::filesystem::temp_directory_path() /
+                      "wordswasm-lattice-crf-test.json";
+    model.save(path);
+    const auto loaded = crf::Model::load(path);
+    std::filesystem::remove(path);
+    require(loaded.weight_count() == model.weight_count() &&
+                loaded.infer(sentence).marginals ==
+                    model.infer(sentence).marginals,
+            "model did not survive a round trip");
+}
+
+void test_compounds() {
+    auto head = verb("amo", words::Mood::indicative);
+    head.span_role = crf::SpanRole::compound_head;
+    head.compound_pair = 7U;
+    auto auxiliary = verb("sum", words::Mood::indicative);
+    auxiliary.span_role = crf::SpanRole::compound_auxiliary;
+    auxiliary.compound_pair = 7U;
+    const crf::Sentence sentence{
+        {.form = "amatus",
+         .candidates = {noun("amatus", words::GrammaticalCase::nominative),
+                        head}},
+        {.form = "est",
+         .candidates = {verb("sum", words::Mood::indicative), auxiliary}}};
+    const auto model = crf::Model::train(examples(), {});
+    check_against_enumeration(model, sentence);
+    const auto posterior = model.infer(sentence);
+    require(near(posterior.marginals[0][1], posterior.marginals[1][1]),
+            "compound halves were chosen separately");
+    require(!std::isfinite(model.path_score(sentence, std::vector{0UZ, 1UZ})),
+            "uncoupled auxiliary was allowed");
+}
+
+void test_treebank() {
+    using enum words::GrammaticalCase;
+    const auto path = std::filesystem::temp_directory_path() /
+                      "wordswasm-lattice-crf-test.conllu";
+    {
+        std::ofstream output{path};
+        output << "# source = Test, book 1\n# sent_id = a\n"
+                  "1\tIn\tin\tADP\t_\t_\t2\tcase\t_\t_\n"
+                  "2\turbe\turbs\tNOUN\t_\tCase=Abl|Number=Sing\t3\tobl\t_\t_\n"
+                  "3\tmanet\tmaneo\tVERB\t_\tMood=Ind|Number=Sing|Person=3|"
+                  "Tense=Pres|VerbForm=Fin|Voice=Act\t0\troot\t_\t_\n"
+                  "4\t-que\tque\tCCONJ\t_\t_\t3\tcc\t_\t_\n"
+                  "5\t.\t.\tPUNCT\t_\t_\t3\tpunct\t_\t_\n\n"
+                  "# sent_id = b\n"
+                  "1\tXII2\tXII2\tNUM\t_\t_\t0\troot\t_\t_\n"
+                  "2\turbes\turbs\tNOUN\t_\t_\t1\tobl\t_\t_\n";
+    }
+    const auto imported = treebank::load_conllu(path);
+    std::filesystem::remove(path);
+    require(imported.sentences.size() == 1U && imported.skipped_symbols == 1U,
+            "unexpected number of imported sentences");
+    const auto &sentence = imported.sentences.front();
+    require(sentence.id == "a" && sentence.source == "Test, book 1" &&
+                sentence.text == "In urbe manetque",
+            "surface text was not rebuilt");
+    require(treebank::align(sentence.tokens[0],
+                            std::vector{preposition("in", accusative),
+                                        preposition("in", ablative)}) ==
+                std::vector{false, true},
+            "preposition ignored the case it governs");
+    require(treebank::align(sentence.tokens[1],
+                            std::vector{noun("urbs", accusative),
+                                        noun("urbs", ablative),
+                                        noun("alia", ablative)}) ==
+                std::vector{false, true, false},
+            "noun alignment");
+    require(
+        treebank::align(sentence.tokens[2],
+                        std::vector{verb("maneo", words::Mood::subjunctive),
+                                    verb("maneo", words::Mood::indicative)}) ==
+            std::vector{false, true},
+        "verb alignment");
+    require(treebank::align(sentence.tokens[1],
+                            std::vector{verb("maneo", words::Mood::indicative)})
+                .empty(),
+            "a missing reading must not be graded");
+}
+
+} // namespace
+
+int main() try {
+    require(crf::normalize("Jūlia-Vēnit").starts_with("i"), "normalize");
+    require(crf::normalize("Iuvenis") == "iuuenis", "normalize u/v");
+    test_model();
+    test_compounds();
+    test_treebank();
+    std::cout << "lattice-crf-test: passed\n";
+    return 0;
+} catch (const std::exception &error) {
+    std::cerr << "lattice-crf-test: " << error.what() << '\n';
+    return 1;
+}

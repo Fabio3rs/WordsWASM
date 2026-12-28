@@ -109,7 +109,8 @@ int main() {
                                            .whitaker_trim_reasons = {},
                                            .morphological_notices = {},
                                            .span_role = "single",
-                                           .span_partner = std::nullopt};
+                                           .span_partner = std::nullopt,
+                                           .probability = std::nullopt};
         };
     const parsers::RankedMorphologyAnalysis svo{
         .assignment_id = "svo",

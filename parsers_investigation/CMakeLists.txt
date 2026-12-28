@@ -51,7 +51,13 @@ if(PARSERS_INVESTIGATION_DIRTY)
     string(APPEND PARSERS_INVESTIGATION_GIT_COMMIT "+parsers-dirty")
 endif()
 
-add_library(parsers_investigation_lib STATIC parser.cpp)
+find_package(Threads REQUIRED)
+
+add_library(parsers_investigation_lib STATIC
+    parser.cpp
+    lattice_crf.cpp
+    treebank.cpp
+)
 target_link_libraries(parsers_investigation_lib PUBLIC
     words_core
     nlohmann_json::nlohmann_json
@@ -85,6 +91,17 @@ add_executable(markov_model_test markov_model_test.cpp)
 target_link_libraries(markov_model_test PRIVATE parsers_investigation_lib)
 words_apply_project_options(markov_model_test)
 
+add_executable(parsers_crf crf_tool.cpp)
+target_link_libraries(parsers_crf PRIVATE
+    parsers_investigation_lib
+    Threads::Threads
+)
+words_apply_project_options(parsers_crf)
+
+add_executable(lattice_crf_test lattice_crf_test.cpp)
+target_link_libraries(lattice_crf_test PRIVATE parsers_investigation_lib)
+words_apply_project_options(lattice_crf_test)
+
 option(PARSERS_INVESTIGATION_REGISTER_TESTS
     "Register exploratory parser and Markov programs with CTest"
     OFF
@@ -92,6 +109,7 @@ option(PARSERS_INVESTIGATION_REGISTER_TESTS
 
 if(ENABLE_TESTS AND PARSERS_INVESTIGATION_REGISTER_TESTS)
     add_test(NAME parsers_markov_model_test COMMAND markov_model_test)
+    add_test(NAME parsers_lattice_crf_test COMMAND lattice_crf_test)
     add_test(NAME parsers_markov_ranker_smoke COMMAND markov_parser_ranker)
     add_test(
         NAME parsers_markov_hierarchical_backoff_smoke

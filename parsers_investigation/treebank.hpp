@@ -1,0 +1,64 @@
+#pragma once
+
+#include "lattice_crf.hpp"
+
+#include <cstddef>
+#include <filesystem>
+#include <optional>
+#include <span>
+#include <string>
+#include <vector>
+
+// Universal Dependencies (CoNLL-U) as gold for the WORDS lattice. The two
+// annotation schemes differ, so a token may accept several candidates and a
+// token whose reading WORDS lacks accepts none.
+namespace parsers::treebank {
+
+enum class VerbForm : std::uint8_t {
+    none,
+    finite,
+    infinitive,
+    participle,
+    gerundive,
+    gerund,
+    supine,
+    other
+};
+
+struct GoldToken final {
+    std::string form;
+    std::string lemma;
+    std::string upos;
+    VerbForm verb_form{VerbForm::none};
+    // Empty means "not annotated"; several values mean "any of these".
+    std::vector<words::GrammaticalCase> cases;
+    std::vector<words::GrammaticalCase> governed_cases;
+    std::vector<words::Gender> genders;
+    std::vector<words::Tense> tenses;
+    std::optional<words::GrammaticalNumber> number;
+    std::optional<words::Degree> degree;
+    std::optional<words::Voice> voice;
+    std::optional<words::Mood> mood;
+    std::optional<words::Person> person;
+};
+
+struct GoldSentence final {
+    std::string id;
+    std::string source;
+    std::string text;
+    std::vector<GoldToken> tokens;
+};
+
+struct Import final {
+    std::vector<GoldSentence> sentences;
+    std::size_t skipped_length{};
+    std::size_t skipped_symbols{};
+};
+
+[[nodiscard]] Import load_conllu(const std::filesystem::path &path);
+
+// One flag per candidate; empty when the token has no usable gold.
+[[nodiscard]] std::vector<bool>
+align(const GoldToken &gold, std::span<const crf::Candidate> candidates);
+
+} // namespace parsers::treebank

@@ -15,6 +15,10 @@
 
 namespace parsers {
 
+namespace crf {
+class Model;
+}
+
 enum class Strategy {
     morphology,
     cartesian_leaf_check,
@@ -172,6 +176,8 @@ struct AnalysisChoice final {
     std::vector<std::string> morphological_notices;
     std::string span_role{"single"};
     std::optional<std::size_t> span_partner;
+    // CRF marginal; absent without a model.
+    std::optional<double> probability;
 };
 
 struct RankedMorphologyAnalysis final {
@@ -388,7 +394,8 @@ class Experiment final {
     Experiment(const words::Engine &engine WORDS_LIFETIMEBOUND,
                std::uint64_t max_product,
                words::AnalysisOptions analysis_options = {},
-               bool record_rejections = false);
+               bool record_rejections = false,
+               const crf::Model *model = nullptr);
 
     [[nodiscard]] Result run(const Fixture &fixture, Strategy strategy) const;
     [[nodiscard]] bool self_test(const std::vector<Fixture> &fixtures,
@@ -399,6 +406,7 @@ class Experiment final {
     std::uint64_t max_product_{};
     words::AnalysisOptions analysis_options_{};
     bool record_rejections_{};
+    const crf::Model *model_{};
 };
 
 [[nodiscard]] std::string to_json(const Result &result,

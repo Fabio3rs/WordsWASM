@@ -24,6 +24,15 @@ Latin Macronizer, NLTK ou dos artigos abaixo foi copiado ou ligado ao binário.
 | `corpus/attested_gold_fixtures.json`, itens `treebank-gold` | [`treebank_data-master/v2.1/Latin`](https://github.com/PerseusDL/treebank_data/tree/master/v2.1/Latin), arquivo `texts/phi0474.phi013.perseus-lat1.tb.xml`, SHA-256 `55b12883b48e5c8489e8cd7ebc0f34fc1892642571121f1783bae5f1df43d24a` | repositório Perseus Treebank Data, CC BY-SA 3.0 US, com ressalva de direitos de terceiros; o README do LDT 2.1 descreve anotação semiautomática e revisões | cinco sentenças de *In Catilinam*; tokens, lemas e morfologia foram mapeados ao esquema WordsWASM; as dependências LDT ainda não são tratadas como gold local; |
 | saída N-best do `dependency-projection` | implementação local em `parser.cpp`/`parser.hpp` | código do projeto | domínio de candidatos, árvores determinísticas, score manual e hard constraints; |
 
+O CRF ([CRF.md](CRF.md)) lê três treebanks UD que ficam fora do repositório. Os
+modelos treinados derivam deles e também não são versionados nem distribuídos.
+
+| Treebank | Versão | Licença | Uso |
+|---|---|---|---|
+| [UD_Latin-PROIEL](https://github.com/UniversalDependencies/UD_Latin-PROIEL) | `master`, obtido em 2026-12-28 | CC BY-NC-SA (o README diz 3.0; o LICENSE, 4.0) | treino, calibração e teste |
+| [UD_Latin-ITTB](https://github.com/UniversalDependencies/UD_Latin-ITTB) | cópia local | CC BY-NC-SA 3.0 | treino, calibração e teste |
+| [UD_Latin-Perseus](https://github.com/UniversalDependencies/UD_Latin-Perseus) | `master`, obtido em 2026-12-28 | CC BY-NC-SA 2.5 | somente teste |
+
 O arquivo de fixtures preserva a proveniência por item. `commit` vale
 `unversioned-local-snapshot` quando o pacote copiado não traz metadados Git; a
 ausência não é substituída por um hash de commit inventado.
@@ -35,7 +44,7 @@ ausência não é substituída por um hash de commit inventado.
 | `Schmid-Laws.pdf` | Schmid e Laws, COLING 2008; CC BY-NC-SA 3.0 no próprio PDF; SHA-256 `55af5b5231b49254039fc452ab6fbb53abb297564d07e439cfded4bebe2d2484` | inspiração para expor etiquetas como atributos e para a ablação de suavização hierárquica | nenhum texto ou código foi copiado; o experimento local usa uma hierarquia explícita de sufixos, não as árvores de decisão do artigo, e ainda não escolhe uma fatoração de atributos; |
 | `RFTagger/` | pacote de Helmut Schmid/IMS Stuttgart; o snapshot não inclui licença autônoma; a [página oficial](https://www.cis.uni-muenchen.de/~schmid/tools/RFTagger/) limita a distribuição anunciada a educação, pesquisa e outros usos não comerciais | inspeção da arquitetura e confirmação de contexto configurável | biblioteca, executáveis, fontes e parâmetros não são compilados, ligados nem executados pelo WordsWASM; |
 | `latin-macronizer-master/` | [Johan Winge, Latin Macronizer](https://alatius.com/macronizer/), 2015--2023, GPLv3; inclui modelo `rftagger-ldt.model` de SHA-256 `52039e59d1102903bf447b68a264dc87b8f0157e531e82da718887b136a41973` | inspiração para uma possível fonte *silver* e confirmação da combinação RFTagger + Morpheus | nenhum código, banco, modelo ou saída entrou no treino atual; |
-| `proiel-treebank-master/` | [PROIEL](https://github.com/proiel/proiel-treebank); CC BY-NC-SA 3.0; o README cita Haug e Jøhndal (2008) e declara o XML PROIEL como fonte autoritativa | candidato ao importador e a splits por obra/autor | nenhuma sentença PROIEL entrou no treino ou teste atual; |
+| `proiel-treebank-master/` | [PROIEL](https://github.com/proiel/proiel-treebank); CC BY-NC-SA 3.0; o README cita Haug e Jøhndal (2008) e declara o XML PROIEL como fonte autoritativa | candidato ao importador e a splits por obra/autor | nenhuma sentença deste XML entrou no treino ou teste Markoviano; o CRF usa a conversão UD; |
 | `10-06-2020_all_resources_all_formats/` | pacote Index Thomisticus Treebank de 2020, identificável pelos nomes `IT-TB_*`; a [distribuição oficial](https://itreebank.marginalia.it/view/download.php) declara CC BY-NC-SA 3.0 | candidato para latim medieval, valência e camadas PML/CoNLL | nenhum ZIP foi extraído para o corpus experimental e nenhum item entrou no treino; |
 | `treebank_data-master/`, demais textos | Perseus Treebank Data, CC BY-SA 3.0 US com ressalvas no README | fonte candidata para expansão reprodutível | somente as cinco sentenças de Cícero identificadas na seção anterior foram mapeadas; |
 | `../markov_demo/` | demonstração local escrita para esta investigação; referência conceitual à documentação `nltk.lm` | contas didáticas de n-gramas, início/fim, geração e log-probabilidade | não é ligada ao ranker integrado e seu corpus sintético não entra automaticamente no treino integrado; |
