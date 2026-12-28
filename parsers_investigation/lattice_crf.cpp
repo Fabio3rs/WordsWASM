@@ -10,6 +10,7 @@
 #include <concepts>
 #include <fstream>
 #include <initializer_list>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <numeric>
@@ -704,6 +705,24 @@ std::string normalize(const std::string_view text) {
         }
     }
     return result;
+}
+
+Break classify(const words::BoundaryFlag flags) noexcept {
+    using enum words::BoundaryFlag;
+    if (words::has_any_flag(flags, period | colon | semicolon | question |
+                                       exclamation)) {
+        return Break::strong;
+    }
+    return words::has_any_flag(flags, comma | dash | bracket) ? Break::weak
+                                                              : Break::none;
+}
+
+bool is_punctuated(const Sentence &sentence) noexcept {
+    return !sentence.empty() &&
+           std::ranges::any_of(sentence.begin(), std::prev(sentence.end()),
+                               [](const Token &token) {
+                                   return token.break_after != Break::none;
+                               });
 }
 
 bool is_finite(const Candidate &candidate) noexcept {

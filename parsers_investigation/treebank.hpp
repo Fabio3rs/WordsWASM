@@ -28,6 +28,7 @@ enum class VerbForm : std::uint8_t {
 
 struct GoldToken final {
     std::string form;
+    std::string punctuation; // marks right after the word
     std::string lemma;
     std::string upos;
     VerbForm verb_form{VerbForm::none};
@@ -50,7 +51,7 @@ struct GoldToken final {
 struct GoldSentence final {
     std::string id;
     std::string source;
-    std::string text;
+    std::string text; // with the punctuation the treebank has
     std::vector<GoldToken> tokens;
 };
 
@@ -59,6 +60,9 @@ struct Import final {
     std::size_t skipped_length{};
     std::size_t skipped_symbols{};
 };
+
+// The same words separated by spaces only.
+[[nodiscard]] std::string plain_text(const GoldSentence &sentence);
 
 [[nodiscard]] Import load_conllu(const std::filesystem::path &path);
 

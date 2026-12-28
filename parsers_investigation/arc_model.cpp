@@ -38,7 +38,7 @@ constexpr std::uint32_t key_bits{23U};
 constexpr double impossible{-std::numeric_limits<double>::infinity()};
 constexpr std::string_view model_schema{"words-arc-model"};
 // Bump whenever a feature template changes: old weights become meaningless.
-constexpr std::uint32_t feature_version{1U};
+constexpr std::uint32_t feature_version{2U};
 constexpr std::uint64_t outside{~0ULL};
 
 enum class Feature : std::uint8_t {
@@ -70,6 +70,12 @@ enum class Feature : std::uint8_t {
     root_finite,
     root_marker,
     root_position,
+    breaks_between,
+    breaks_distance,
+    breaks_around,
+    breaks_finite,
+    breaks_clause,
+    root_breaks,
     label_bias,
     label_coarse,
     label_tag,
@@ -80,6 +86,7 @@ enum class Feature : std::uint8_t {
     label_preposition,
     label_marker,
     label_government,
+    label_breaks,
 };
 
 using Hashes = std::vector<std::uint64_t>;
@@ -171,6 +178,57 @@ void add(Hashes &hashes, const Feature name, const Values... values) {
 // What the surrounding words, read as `context`, say about one position.
 struct Surroundings final {
     const std::vector<Node> &context;
+    // Breaks before each token, counted by strength; empty when the sentence
+    // is unpunctuated. The one after the last token is never counted.
+    std::vector<std::size_t> weak{};
+    std::vector<std::size_t> strong{};
+
+    Surroundings(const std::vector<Node> &nodes, const crf::Sentence &sentence)
+        : context{nodes} {
+        if (!crf::is_punctuated(sentence)) {
+            return;
+        }
+        weak.assign(1U, 0U);
+        strong.assign(1U, 0U);
+        for (std::size_t token = 1U; token < sentence.size(); ++token) {
+            const auto mark = sentence[token - 1U].break_after;
+            weak.push_back(weak.back() + (mark == crf::Break::weak ? 1U : 0U));
+            strong.push_back(strong.back() +
+                             (mark == crf::Break::strong ? 1U : 0U));
+        }
+    }
+
+    [[nodiscard]] bool punctuated() const noexcept { return !weak.empty(); }
+
+    // Breaks between two positions, `first` <= `last`: 0-3 weak, 0-1 strong.
+    [[nodiscard]] std::uint64_t breaks(const std::size_t first,
+                                       const std::size_t last) const {
+        return std::min(weak[last] - weak[first], 3UZ) |
+               (strong[last] != strong[first] ? 4U : 0U);
+    }
+
+    // 1: a break right before the token, 2: right after it.
+    [[nodiscard]] std::uint64_t edges(const std::size_t token) const {
+        const bool before = token == 0U || breaks(token - 1U, token) != 0U;
+        const bool after =
+            token + 1U == context.size() || breaks(token, token + 1U) != 0U;
+        return (before ? 1U : 0U) | (after ? 2U : 0U);
+    }
+
+    // Whether the stretch without breaks around `token` has another finite
+    // verb: 0 no, 1 yes.
+    [[nodiscard]] std::uint64_t
+    clause_has_finite(const std::size_t token) const {
+        return std::ranges::any_of(
+                   context,
+                   [&](const Node &node) {
+                       return node.finite && node.token != token &&
+                              breaks(std::min(node.token, token),
+                                     std::max(node.token, token)) == 0U;
+                   })
+                   ? 1U
+                   : 0U;
+    }
 
     [[nodiscard]] std::uint64_t part(const std::size_t token,
                                      const std::ptrdiff_t offset) const {
@@ -244,6 +302,14 @@ void arc_features(const Surroundings &around, const Node &dependent,
         add(hashes, root_marker, d.finite, around.marker(d), others);
         add(hashes, root_position, d.coarse, bucket(d.token),
             bucket(around.context.size() - 1U - d.token));
+        if (around.punctuated()) {
+            const auto end = around.context.size() - 1U;
+            add(hashes, root_breaks, d.coarse, around.breaks(0U, d.token));
+            add(hashes, root_breaks, d.finite, around.breaks(0U, d.token),
+                around.breaks(d.token, end));
+            add(hashes, root_breaks, d.finite, around.marker(d),
+                around.breaks(0U, d.token), true);
+        }
         return;
     }
     const auto &h = *head;
@@ -291,6 +357,29 @@ void arc_features(const Surroundings &around, const Node &dependent,
         after);
     add(hashes, rival_between, d.part, h.part, agrees, std::min(agreeing, 2UZ),
         after);
+
+    // Only arcs that cross a break get features. Rows are normalized over the
+    // heads, so the others gain by comparison, and an unpunctuated sentence
+    // and a sentence with irrelevant punctuation score alike.
+    if (around.punctuated() && around.breaks(first, last) != 0U) {
+        const auto breaks = around.breaks(first, last);
+        add(hashes, breaks_between, d.coarse, h.coarse, breaks, after);
+        add(hashes, breaks_between, d.part, h.part, breaks, agrees);
+        add(hashes, breaks_between, d.lemma, after);
+        add(hashes, breaks_distance, d.part, h.part, breaks, distance, after);
+        add(hashes, breaks_around, d.part, h.part, breaks,
+            around.edges(d.token), after);
+        add(hashes, breaks_around, d.part, h.part, breaks,
+            around.edges(h.token), after, true);
+        add(hashes, breaks_finite, d.part, h.coarse, breaks,
+            std::min(finite, 2UZ), after);
+        add(hashes, breaks_clause, d.coarse, h.finite,
+            around.clause_has_finite(d.token));
+        if (is_predicate(d)) {
+            add(hashes, breaks_clause, d.coarse, h.coarse, breaks,
+                around.marker(d), after);
+        }
+    }
 
     const auto left_of_h = around.part(h.token, -1);
     const auto right_of_h = around.part(h.token, 1);
@@ -358,6 +447,15 @@ void label_features(const Surroundings &around, const Node &dependent,
         is_predicate(d) ? around.marker(d) : outside);
     add(hashes, label_marker, d.coarse, h.coarse, around.part(d.token, -1),
         after);
+    const auto breaks = around.punctuated()
+                            ? around.breaks(std::min(d.token, h.token),
+                                            std::max(d.token, h.token))
+                            : 0U;
+    if (breaks != 0U) {
+        add(hashes, label_breaks, d.coarse, h.coarse, breaks, after);
+        add(hashes, label_breaks, d.part, h.part, breaks, around.edges(d.token),
+            after);
+    }
 }
 
 [[nodiscard]] std::vector<Node>
@@ -436,11 +534,11 @@ class Trainer final {
     std::unordered_map<std::uint32_t, double> gradient_;
 };
 
-void train_heads(Trainer &trainer, const std::vector<Node> &nodes,
+void train_heads(Trainer &trainer, const Surroundings &around,
                  const std::vector<GoldArc> &gold,
                  std::vector<Hashes> &features) {
     constexpr double negligible{1.0e-4};
-    const Surroundings around{nodes};
+    const auto &nodes = around.context;
     const auto root = nodes.size();
     features.resize(root + 1U);
     for (std::size_t dependent = 0; dependent < root; ++dependent) {
@@ -471,11 +569,11 @@ void train_heads(Trainer &trainer, const std::vector<Node> &nodes,
     }
 }
 
-void train_labels(Trainer &trainer, const std::vector<Node> &nodes,
+void train_labels(Trainer &trainer, const Surroundings &around,
                   const std::vector<GoldArc> &gold,
                   const std::map<std::string, std::size_t> &labels) {
     constexpr double negligible{1.0e-3};
-    const Surroundings around{nodes};
+    const auto &nodes = around.context;
     Hashes hashes;
     for (std::size_t dependent = 0; dependent < nodes.size(); ++dependent) {
         const auto &arc = gold[dependent];
@@ -547,8 +645,9 @@ Model Model::train(const std::span<const Example> examples,
         for (const auto index : order) {
             const auto &example = examples[index];
             const auto nodes = make_context(example.sentence, example.choice);
-            train_heads(trainer, nodes, example.gold, features);
-            train_labels(trainer, nodes, example.gold, labels);
+            const Surroundings around{nodes, example.sentence};
+            train_heads(trainer, around, example.gold, features);
+            train_labels(trainer, around, example.gold, labels);
             trainer.step();
         }
     }
@@ -622,7 +721,7 @@ std::size_t Scorer::slot(const std::size_t dependent_node,
 
 std::vector<std::vector<double>>
 Scorer::log_probabilities(const std::span<const std::size_t> choice) {
-    const Surroundings around{context_};
+    const Surroundings around{context_, sentence_};
     const auto root = sentence_.size();
     std::vector<std::vector<double>> result(root);
     Hashes hashes;
@@ -664,8 +763,8 @@ std::string_view Scorer::label(const std::span<const std::size_t> choice,
     auto &name = names_[slot(dependent_node, head_node)];
     if (name == 0U) {
         Hashes hashes;
-        label_features(Surroundings{context_}, nodes_[dependent_node],
-                       nodes_[head_node], hashes);
+        label_features(Surroundings{context_, sentence_},
+                       nodes_[dependent_node], nodes_[head_node], hashes);
         double best{impossible};
         for (std::size_t label = 0; label < model_.labels_.size(); ++label) {
             double score{};

@@ -205,7 +205,8 @@ void test_treebank() {
             "unexpected number of imported sentences");
     const auto &sentence = imported.sentences.front();
     require(sentence.id == "a" && sentence.source == "Test, book 1" &&
-                sentence.text == "In urbe manetque",
+                sentence.text == "In urbe manetque." &&
+                treebank::plain_text(sentence) == "In urbe manetque",
             "surface text was not rebuilt");
     const auto &preposition_arc = sentence.tokens[0].arc;
     require(preposition_arc.known && preposition_arc.head == 1U &&
@@ -253,6 +254,26 @@ void test_copula() {
                 tokens[2].arc.head == 1U &&
                 tokens[2].arc.label == "predicative",
             "finite copula was not promoted");
+}
+
+void test_breaks() {
+    using enum words::BoundaryFlag;
+    require(crf::classify(whitespace | comma) == crf::Break::weak &&
+                crf::classify(comma | period) == crf::Break::strong &&
+                crf::classify(whitespace | quote) == crf::Break::none,
+            "punctuation strength");
+    auto sentence = example("urbe", true).sentence;
+    sentence.back().break_after = crf::Break::strong;
+    require(!crf::is_punctuated(sentence),
+            "a final period says nothing about clauses");
+    const auto model = crf::Model::train(examples(), {});
+    auto plain = sentence;
+    plain.back().break_after = crf::Break::none;
+    require(model.infer(sentence).marginals == model.infer(plain).marginals,
+            "a final period changed the analysis");
+    sentence.front().break_after = crf::Break::weak;
+    require(crf::is_punctuated(sentence), "inner comma was ignored");
+    check_against_enumeration(model, sentence);
 }
 
 void test_arcs() {
@@ -327,6 +348,7 @@ int main() try {
     test_compounds();
     test_treebank();
     test_copula();
+    test_breaks();
     test_arcs();
     std::cout << "lattice-crf-test: passed\n";
     return 0;

@@ -860,13 +860,28 @@ void fill_unknown_tokens(Lattice &lattice) {
     }
 }
 
+// "Cn. Pompeius": the period belongs to an abbreviated praenomen.
+[[nodiscard]] bool is_abbreviation(const Token &token) {
+    const auto &text = token.surface;
+    return !text.empty() && text.front() >= 'A' && text.front() <= 'Z' &&
+           (text.size() <= 2U || text == "Sex" || text == "Ser") &&
+           !words::has_any_flag(token.boundary_after.flags,
+                                words::BoundaryFlag::comma |
+                                    words::BoundaryFlag::semicolon |
+                                    words::BoundaryFlag::colon);
+}
+
 [[nodiscard]] crf::Sentence crf_sentence(const Lattice &lattice) {
     crf::Sentence sentence;
     sentence.reserve(lattice.tokens.size());
     for (std::size_t token = 0; token < lattice.tokens.size(); ++token) {
-        auto &entry = sentence.emplace_back(
-            crf::Token{.form = crf::normalize(lattice.tokens[token].lookup),
-                       .candidates = {}});
+        auto &entry = sentence.emplace_back(crf::Token{
+            .form = crf::normalize(lattice.tokens[token].lookup),
+            .break_after =
+                is_abbreviation(lattice.tokens[token])
+                    ? crf::Break::none
+                    : crf::classify(lattice.tokens[token].boundary_after.flags),
+            .candidates = {}});
         entry.candidates.reserve(lattice.candidates[token].size());
         for (const auto &candidate : lattice.candidates[token]) {
             entry.candidates.push_back(crf::Candidate{
@@ -5372,6 +5387,17 @@ bool Experiment::self_test(const std::vector<Fixture> &fixtures,
         punctuation[2].surface != "cano") {
         failure = "tokenizer did not preserve the expected three words";
         return false;
+    }
+    {
+        using enum crf::Break;
+        const auto sentence = crf::make_sentence(
+            engine_, "Cn. Pompeius, vir \"bonus\"; venit", analysis_options_);
+        const std::vector expected{none, weak, none, strong, none};
+        if (!std::ranges::equal(sentence, expected, {},
+                                &crf::Token::break_after)) {
+            failure = "punctuation was not mapped to clause breaks";
+            return false;
+        }
     }
     {
         std::uint64_t created{};

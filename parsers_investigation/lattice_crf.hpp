@@ -40,12 +40,29 @@ struct Candidate final {
     double manual_score{}; // S001/S002/S012 only; a baseline, not a feature
 };
 
+// Punctuation as a clause hint for the arc model. The CRF ignores it: in the
+// training treebanks only one source is punctuated, and the CRF then learned
+// that source's habits instead (worse on Perseus, no better elsewhere).
+// Quotes and apostrophes say nothing here.
+enum class Break : std::uint8_t {
+    none,
+    weak,  // comma, dash, bracket
+    strong // period, colon, semicolon, question or exclamation mark
+};
+
 struct Token final {
     std::string form; // normalized
+    Break break_after{Break::none};
     std::vector<Candidate> candidates;
 };
 
 using Sentence = std::vector<Token>;
+
+[[nodiscard]] Break classify(words::BoundaryFlag flags) noexcept;
+
+// Many editions and treebanks carry no punctuation. Without a break inside the
+// sentence its absence means nothing, so no punctuation feature is used.
+[[nodiscard]] bool is_punctuated(const Sentence &sentence) noexcept;
 
 // `gold[token][candidate]`; an empty row marks a token without annotation.
 struct Example final {

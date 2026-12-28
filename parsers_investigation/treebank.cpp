@@ -297,6 +297,11 @@ void promote_finite_copulas(std::vector<Row> &rows) {
         }
         ++index;
         if (row.upos == "PUNCT") {
+            constexpr std::string_view marks{",.;:?!()-\"'"};
+            if (!tokens.empty() &&
+                row.form.find_first_not_of(marks) == std::string::npos) {
+                tokens.back().punctuation += row.form;
+            }
             continue;
         }
         auto surface = row.form;
@@ -351,7 +356,7 @@ void finish_block(Import &result, Block &block, const std::string &source) {
                                   .tokens = std::move(tokens)};
             for (const auto &token : sentence.tokens) {
                 sentence.text += (sentence.text.empty() ? "" : " ");
-                sentence.text += token.form;
+                sentence.text += token.form + token.punctuation;
             }
             result.sentences.push_back(std::move(sentence));
         }
@@ -513,6 +518,14 @@ template <typename T>
 }
 
 } // namespace
+
+std::string plain_text(const GoldSentence &sentence) {
+    std::string text;
+    for (const auto &token : sentence.tokens) {
+        text += (text.empty() ? "" : " ") + token.form;
+    }
+    return text;
+}
 
 Import load_conllu(const std::filesystem::path &path) {
     std::ifstream input{path};

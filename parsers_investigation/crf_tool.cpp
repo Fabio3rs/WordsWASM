@@ -42,7 +42,7 @@ constexpr std::string_view usage{
                        [--exclude FILE ...] [--grammar-only] [--epochs N]
                        [--limit N] [--arcs OUT]
   parsers_crf evaluate --model FILE --conllu FILE [--conllu FILE ...]
-                       [--arcs FILE] [--pipeline] [--by-source] [--limit N]
+                       [--arcs FILE] [--strip-punctuation] [--pipeline] [--by-source] [--limit N]
   parsers_crf sieve    --model FILE --text 'Latin text' [--keep RATIO]
 
 common options: --database FILE  --dataset-id ID  --jobs N
@@ -50,6 +50,7 @@ common options: --database FILE  --dataset-id ID  --jobs N
   --grammar-only  no lemma or word-form features (smaller, more portable)
   --limit         deterministic random sample of N sentences
   --arcs          dependency arc model, trained and used on top of the CRF
+  --strip-punctuation  read the treebank as unpunctuated text
   --pipeline      also run dependency-mst with and without the model
   --keep          drop candidates below RATIO x the token's best (0.01)
 )"};
@@ -68,6 +69,7 @@ struct Options final {
     double keep{0.01};
     bool pipeline{};
     bool by_source{};
+    bool strip{};
     parsers::crf::TrainingOptions training;
 };
 
@@ -127,6 +129,8 @@ template <typename T>
             options.training.lexical = false;
         } else if (name == "--pipeline") {
             options.pipeline = true;
+        } else if (name == "--strip-punctuation") {
+            options.strip = true;
         } else if (name == "--by-source") {
             options.by_source = true;
         } else {
@@ -190,6 +194,11 @@ read_bytes(const std::filesystem::path &path) {
             total - imported.sentences.size(), imported.skipped_length,
             imported.skipped_symbols);
         std::ranges::move(imported.sentences, std::back_inserter(result));
+    }
+    if (options.strip) {
+        for (auto &sentence : result) {
+            sentence.text = parsers::treebank::plain_text(sentence);
+        }
     }
     if (options.limit != 0U && options.limit < result.size()) {
         std::mt19937 random{options.training.seed};
