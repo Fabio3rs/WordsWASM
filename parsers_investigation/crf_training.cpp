@@ -108,6 +108,11 @@ Model train(const std::span<const Example> examples,
     // Dense during training only; the finished model keeps nonzero weights.
     std::vector<double> weights(1U << key_bits);
     std::vector<double> squares(1U << key_bits, 1.0e-6);
+    // Averaging the weights over all steps makes the model depend less on the
+    // order of the sentences and overstate its certainty less. `delayed` sums
+    // each change times the step it came in: average = final - delayed / steps.
+    std::vector<double> delayed(1U << key_bits);
+    double steps{1.0};
     std::vector<std::size_t> order(examples.size());
     std::iota(order.begin(), order.end(), 0U);
     std::mt19937 random{options.seed};
@@ -139,10 +144,16 @@ Model train(const std::span<const Example> examples,
             for (const auto &[key, raw] : gradient) {
                 const auto step = raw - options.l2 * weights[key];
                 squares[key] += step * step;
-                weights[key] +=
+                const auto change =
                     options.learning_rate * step / std::sqrt(squares[key]);
+                weights[key] += change;
+                delayed[key] += steps * change;
             }
+            steps += 1.0;
         }
+    }
+    for (std::size_t key = 0; key < weights.size(); ++key) {
+        weights[key] -= delayed[key] / steps;
     }
     model.weights = hashing::Weights::quantize(
         std::span<const double>{weights}, key_bits, options.minimum_weight);

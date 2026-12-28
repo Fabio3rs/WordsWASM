@@ -44,9 +44,13 @@ constexpr std::string_view usage{
   parsers_crf train    --model OUT --conllu FILE [--conllu FILE ...]
                        [--exclude FILE ...] [--grammar-only] [--epochs N]
                        [--limit N] [--arcs OUT]
+  parsers_crf calibrate --model FILE --conllu FILE [--conllu FILE ...]
   parsers_crf evaluate --model FILE --conllu FILE [--conllu FILE ...]
                        [--arcs FILE] [--strip-punctuation] [--pipeline] [--by-source] [--limit N]
   parsers_crf sieve    --model FILE --text 'Latin text' [--keep RATIO]
+
+calibrate fits how certain the model claims to be on held-out text and stores
+the result in the model; the readings keep their order.
 
 common options: --database FILE  --dataset-id ID  --jobs N
   --exclude       drop training sentences that also occur in FILE
@@ -93,8 +97,8 @@ template <typename T>
         throw std::invalid_argument{"missing command"};
     }
     options.command = args.front();
-    if (options.command != "train" && options.command != "evaluate" &&
-        options.command != "sieve") {
+    if (options.command != "train" && options.command != "calibrate" &&
+        options.command != "evaluate" && options.command != "sieve") {
         throw std::invalid_argument{"unknown command: " + options.command};
     }
     for (std::size_t index = 1U; index < args.size(); ++index) {
@@ -274,6 +278,46 @@ struct Sieve final {
     std::uint64_t whole{};
 };
 
+// How far the claimed certainty of the best readings is from their accuracy.
+class Calibration final {
+  public:
+    void add(const std::vector<double> &marginals,
+             const std::vector<bool> &gold) {
+        const auto best = static_cast<std::size_t>(std::ranges::distance(
+            marginals.begin(), std::ranges::max_element(marginals)));
+        double right{};
+        for (std::size_t index = 0; index < gold.size(); ++index) {
+            right += gold[index] ? marginals[index] : 0.0;
+        }
+        constexpr double floor{1.0e-9};
+        loss_ -= std::log(std::max(right, floor));
+        auto &bin = bins_.at(
+            std::min(bins_.size() - 1U,
+                     static_cast<std::size_t>(
+                         marginals[best] * static_cast<double>(bins_.size()))));
+        bin.claimed += marginals[best];
+        bin.correct += gold[best] ? 1.0 : 0.0;
+        count_ += 1.0;
+    }
+    [[nodiscard]] double loss() const { return loss_ / std::max(1.0, count_); }
+    [[nodiscard]] double error() const {
+        double total{};
+        for (const auto &bin : bins_) {
+            total += std::abs(bin.claimed - bin.correct);
+        }
+        return 100.0 * total / std::max(1.0, count_);
+    }
+
+  private:
+    struct Bin final {
+        double claimed{};
+        double correct{};
+    };
+    std::array<Bin, 10> bins_{};
+    double loss_{};
+    double count_{};
+};
+
 struct Parse final {
     std::vector<std::size_t> choice;
     std::vector<parsers::Relation> relations;
@@ -309,6 +353,7 @@ struct Report final {
     std::uint64_t sentences{};
     std::uint64_t complete{};
     std::uint64_t candidates{};
+    Calibration calibration;
     std::map<std::string, Accuracy> systems;
     std::map<std::string, Attachment> trees;
     std::array<Sieve, 4> sieves{
@@ -360,6 +405,12 @@ void add_to_report(Report &report, const Example &example,
     for (const auto &token : example.sentence) {
         report.candidates += token.candidates.size();
     }
+    for (std::size_t token = 0; token < example.gold.size(); ++token) {
+        if (!example.gold[token].empty()) {
+            report.calibration.add(prediction.posterior.marginals[token],
+                                   example.gold[token]);
+        }
+    }
     for (auto &sieve : report.sieves) {
         bool intact{true};
         for (std::size_t token = 0; token < example.gold.size(); ++token) {
@@ -400,6 +451,9 @@ void print_report(const std::string_view name, const Report &report) {
             parser.substr(2U), percent(attachment.head, attachment.total),
             percent(attachment.labelled, attachment.total));
     }
+    std::cout << std::format("  calibration error  {:.1f}%  log loss {:.3f}\n",
+                             report.calibration.error(),
+                             report.calibration.loss());
     const auto per_token = [&](const std::uint64_t count) {
         return static_cast<double>(count) /
                static_cast<double>(std::max<std::uint64_t>(1U, report.tokens));
@@ -456,6 +510,41 @@ void train(const Options &options, const words::Engine &engine) {
     arc_model.save(options.arcs);
     std::cout << std::format("arc model: {} weights -> {}\n",
                              arc_model.weight_count(), options.arcs.string());
+}
+
+void calibrate(const Options &options, const words::Engine &engine) {
+    auto model = parsers::crf::load(options.model);
+    const auto examples =
+        build_examples(engine, load_gold(options), options.jobs);
+    constexpr std::size_t steps{41U};
+    const auto temperature = [](const std::size_t step) {
+        return 0.5 + 0.05 * static_cast<double>(step);
+    };
+    std::vector<Calibration> results(steps);
+    parallel_for(steps, options.jobs, [&](const std::size_t step) {
+        auto candidate = model;
+        candidate.set_temperature(temperature(step));
+        for (const auto &example : examples) {
+            const auto posterior = candidate.infer(example.sentence);
+            for (std::size_t token = 0; token < example.gold.size(); ++token) {
+                if (!example.gold[token].empty()) {
+                    results[step].add(posterior.marginals[token],
+                                      example.gold[token]);
+                }
+            }
+        }
+    });
+    const auto best = static_cast<std::size_t>(std::ranges::distance(
+        results.begin(),
+        std::ranges::min_element(results, {}, &Calibration::loss)));
+    constexpr std::size_t neutral{10U}; // temperature 1
+    model.set_temperature(temperature(best));
+    parsers::crf::save(model, options.model);
+    std::cout << std::format(
+        "temperature {:.2f}: calibration error {:.1f}% -> {:.1f}%, log loss "
+        "{:.3f} -> {:.3f}\n",
+        model.temperature(), results[neutral].error(), results[best].error(),
+        results[neutral].loss(), results[best].loss());
 }
 
 void evaluate(const Options &options, const words::Engine &engine) {
@@ -558,6 +647,8 @@ int main(const int argc, char *const argv[]) try {
     }
     if (options.command == "train") {
         train(options, **engine);
+    } else if (options.command == "calibrate") {
+        calibrate(options, **engine);
     } else if (options.command == "evaluate") {
         evaluate(options, **engine);
     } else {

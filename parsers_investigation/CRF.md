@@ -11,69 +11,121 @@ O modelo é opcional. Sem `--crf-model`, o parser se comporta como antes.
 ## Uso
 
 A maioria dos treebanks UD tem licença não comercial; eles e os modelos derivados
-ficam fora do repositório ([PROVENANCE.md](PROVENANCE.md)). Guarde o modelo em `build/`, que o
-Git ignora.
+ficam fora do repositório ([PROVENANCE.md](PROVENANCE.md)). Guarde o modelo em
+`build/`, que o Git ignora.
 
 ```sh
 CRF=build/parsers/parsers_investigation/parsers_crf
 
-# Treino: cerca de 15 s para 35 mil frases. --exclude evita vazamento.
-$CRF train --model build/latin-crf.json \
+# Treino: menos de um minuto. --exclude evita vazamento.
+$CRF train --model build/latin.wwcr \
   --conllu la_proiel-ud-train.conllu --conllu la_ittb-ud-train.conllu \
   --exclude la_proiel-ud-test.conllu --exclude la_perseus-ud-test.conllu
 
+# Ajusta o grau de certeza em texto fora do treino; altera o próprio modelo.
+$CRF calibrate --model build/latin.wwcr --conllu la_perseus-ud-train.conllu
+
 # Avaliação; --pipeline também mede o parser com e sem o modelo.
-$CRF evaluate --model build/latin-crf.json --pipeline \
+$CRF evaluate --model build/latin.wwcr --pipeline \
   --conllu la_proiel-ud-test.conllu
 
-# Peneira: leituras plausíveis (+) e descartáveis (-) de cada palavra.
-$CRF sieve --model build/latin-crf.json --text 'Puella in silva rosam videt'
+# Peneira: leituras plausíveis (+) e improváveis (-) de cada palavra.
+$CRF sieve --model build/latin.wwcr --text 'Puella in silva rosam videt'
 
 # Parser completo ordenado pelo modelo.
 build/parsers/parsers_investigation/parsers_investigation \
-  --crf-model build/latin-crf.json --text 'Puella in silva rosam videt'
+  --crf-model build/latin.wwcr --text 'Puella in silva rosam videt'
 ```
 
 `--grammar-only` treina sem lemas nem formas de palavras, exceto uma lista curta
 de palavras funcionais.
 
+O modelo é um arquivo binário compacto. Modelos antigos em JSON precisam ser
+treinados de novo.
+
+## Organização
+
+`sieve/` contém só o necessário para usar um modelo: features, inferência, leitura
+do modelo a partir de bytes e ordenação das leituras de uma linha. Depende apenas
+de `words_core`. A configuração do CMake falha se algum arquivo dali incluir JSON ou
+cabeçalhos de arquivo. Treino, arquivos e treebanks ficam fora, em
+`crf_training.cpp`, `treebank.cpp` e `crf_tool.cpp`.
+
+`rank_line` recebe o resultado de `analyze_line`, sem analisar o texto de novo,
+corta a linha em frases e devolve as leituras ordenadas. Cada uma aponta para as
+análises de origem do WORDS; nenhuma é removida.
+
 ## Resultados
 
-Treino em PROIEL-train e ITTB-train, sem nenhuma frase idêntica às dos conjuntos
-de desenvolvimento e teste (35.108 frases, 334 mil pesos, 3,6 MB). O peso do CRF
-no parser foi escolhido só nos conjuntos de desenvolvimento. Perseus nunca entrou
-no treino.
+Dois modelos, treinados sem nenhuma frase idêntica às dos conjuntos de
+desenvolvimento e teste:
 
-| Tokens certos | PROIEL | Perseus | ITTB |
-|---|---:|---:|---:|
-| Só frequência | 66,3% | 59,9% | 66,2% |
-| Parser manual | 72,7% | 66,9% | 69,9% |
-| CRF sem léxico | 91,1% | 85,6% | 93,6% |
-| CRF | 93,2% | 86,6% | 94,7% |
-| Parser + CRF | 93,2% | 86,9% | 94,4% |
+- **Local:** PROIEL, ITTB, CIRCSE e UDante; 36.747 frases, 350 mil pesos, 701 kB
+  (495 kB com gzip).
+- **Aberto:** LLCT e CIRCSE, ambos CC BY-SA 4.0; 6.048 frases, 128 mil pesos, 261 kB
+  (204 kB com gzip).
 
-| Frase inteira certa | PROIEL | Perseus | ITTB |
-|---|---:|---:|---:|
-| Parser manual | 23,5% | 15,6% | 10,3% |
-| Parser + CRF | 61,8% | 39,5% | 60,0% |
+Conjuntos de teste, usados só depois de todas as escolhas:
 
-Peneira com `--keep 0.01` (descarta leituras cem vezes menos prováveis que a
-melhor da palavra):
+| Tokens certos | PROIEL | Perseus | ITTB | CIRCSE | UDante |
+|---|---:|---:|---:|---:|---:|
+| Só frequência | 66,3% | 61,8% | 66,2% | – | – |
+| Parser manual | 72,7% | 68,2% | 69,9% | – | – |
+| CRF aberto | 87,0% | 85,5% | 87,1% | 84,3% | 85,7% |
+| CRF local | **93,4%** | **87,3%** | **95,3%** | **85,0%** | **90,3%** |
+
+Peneira com `--keep 0.01` (separa leituras cem vezes menos prováveis que a melhor da
+palavra):
 
 | | PROIEL | Perseus | ITTB |
 |---|---:|---:|---:|
-| Candidatos por palavra | 2,95 → 1,48 | 3,09 → 1,66 | 3,25 → 1,41 |
-| Leitura correta mantida | 99,7% | 98,2% | 99,7% |
-| Frases sem nenhuma perda | 97,2% | 87,5% | 97,0% |
+| Leituras por palavra, sem corte | 2,95 | 3,01 | 3,25 |
+| Local: leituras / correta mantida / frases intactas | 1,81 / 99,9% / 99,5% | 2,05 / 99,6% / 97,5% | 1,70 / 100,0% / 99,7% |
+| Aberto: leituras / correta mantida / frases intactas | 2,31 / 99,7% / 97,6% | 2,48 / 99,9% / 99,4% | 2,40 / 99,9% / 99,2% |
+
+### Calibração
+
+Sem ajuste, os modelos afirmam mais certeza do que têm: ao indicar cerca de 85%, o
+aberto acertava 70%. `calibrate` divide todos os scores por uma temperatura, escolhida
+pela perda logarítmica em Perseus-train, PROIEL-dev e CIRCSE-dev juntos.
+
+| | Temperatura | Erro nos conjuntos de ajuste | Erro nos testes |
+|---|---:|---:|---:|
+| Local | 1,45 | 2,8% → 0,8% | 1,0% a 2,5% |
+| Aberto | 1,65 | 4,7% → 1,5% | 1,6% a 3,1% |
+
+O erro é a distância média entre a certeza afirmada e o acerto, em dez faixas. A
+sequência mais provável não muda. O corte de 0,01 fica mais prudente: descarta menos
+e quase não perde leituras corretas.
+
+### O que melhorou a versão atual
+
+- **Média dos pesos** ao longo do treino: em quatro sementes, ganhou em média de 0,3 a
+  0,6 ponto em Perseus-train, PROIEL-dev e ITTB-dev, no modelo aberto, e reduziu o
+  excesso de certeza.
+- **Evidência de caso na oração:** tipos de verbo mais próximos, presença de outro
+  nominativo ou acusativo certo e caso do outro lado de uma conjunção. Ganhou de 0,1 a
+  0,6 ponto na maioria dos conjuntos de desenvolvimento, em duas sementes.
+
+Não ajudaram: mais épocas, ignorar o léxico em parte das frases e treinar sem
+léxico. Mais regularização só reduziu o excesso de certeza.
+
+Metade dos erros restantes é de caso, sobretudo nominativo por acusativo em neutros e
+dativo por ablativo. Um terço é de classe: advérbio por conjunção (*quam*, *neque*),
+adjetivo por nome, particípio por adjetivo. Parte destes é divergência de convenção
+entre o WORDS e os treebanks.
 
 ## Como ler esses números
 
-- O denominador são as palavras cuja leitura correta existe no lattice: 97,4%,
-  96,9% e 98,2% dos tokens. As demais nenhum ranker poderia acertar.
+- O denominador são as palavras cuja leitura correta existe no lattice: 97,4% em
+  PROIEL, 96,2% em Perseus, 98,2% em ITTB, 95,8% em CIRCSE e 90,6% em UDante. As
+  demais nenhum ranker poderia acertar.
 - O alinhamento entre UD e WORDS é automático. Quando os esquemas não distinguem
   duas leituras, ambas contam como certas.
-- PROIEL e ITTB testam texto parecido com o treino. Perseus é a estimativa mais
-  honesta para texto novo; Propércio, o pior caso, fica em 79,6%.
+- Perseus nunca entrou no treino e é a estimativa mais honesta para texto novo. O
+  arquivo `train` dele serve para escolhas e calibração; os números acima são só do
+  arquivo `test`. Ali o pior caso é Ovídio, com 83,7%.
+- Trocar a ordem das frases de treino muda os números em até 0,7 ponto.
 - O modelo só ordena (S018). Quem elimina continua sendo a gramática, e o conjunto
   de análises aceitas é o mesmo com ou sem ele. A peneira é uma saída à parte.
 - Com o CRF sozinho, as árvores melhoram pouco: os scores de arco continuam
@@ -95,31 +147,31 @@ ambos coincidiram com a enumeração exaustiva.
 
 ```sh
 # --arcs treina o segundo modelo sobre as leituras do CRF: cerca de 1 min.
-$CRF train --model build/latin-crf.json --arcs build/latin-arcs.json \
+$CRF train --model build/latin.wwcr --arcs build/latin-arcs.json \
   --conllu la_proiel-ud-train.conllu --conllu la_ittb-ud-train.conllu \
   --exclude la_proiel-ud-test.conllu --exclude la_perseus-ud-test.conllu
 
-$CRF evaluate --model build/latin-crf.json --arcs build/latin-arcs.json \
+$CRF evaluate --model build/latin.wwcr --arcs build/latin-arcs.json \
   --pipeline --conllu la_proiel-ud-test.conllu
 
 build/parsers/parsers_investigation/parsers_investigation \
-  --crf-model build/latin-crf.json --arc-model build/latin-arcs.json \
+  --crf-model build/latin.wwcr --arc-model build/latin-arcs.json \
   --text 'Puella in silva rosam videt'
 ```
 
-Conjuntos de teste completos, mesmo treino da tabela anterior:
+Conjuntos de teste, com os mesmos treinos da seção de resultados:
 
-| Núcleo certo (UAS) | PROIEL | Perseus | ITTB |
-|---|---:|---:|---:|
-| Parser manual | 42,1% | 41,8% | 40,4% |
-| Parser + CRF | 47,5% | 47,8% | 47,0% |
-| Parser + CRF + arcos | 78,7% | 73,6% | 85,5% |
+| Núcleo certo (UAS) | PROIEL | Perseus | ITTB | CIRCSE | UDante |
+|---|---:|---:|---:|---:|---:|
+| Parser manual | 42,1% | 44,3% | 40,4% | – | – |
+| Parser + CRF local | 46,8% | 49,9% | 47,1% | – | – |
+| Com arcos, aberto | 66,6% | 69,8% | 68,8% | 64,6% | 57,5% |
+| Com arcos, local | **78,4%** | **75,5%** | **85,6%** | **65,9%** | **68,1%** |
 
-| Núcleo e relação certos (LAS) | PROIEL | Perseus | ITTB |
-|---|---:|---:|---:|
-| Parser + CRF + arcos | 71,5% | 63,1% | 78,7% |
-
-A morfologia não muda de forma relevante com o modelo de arcos (até 0,2 ponto).
+| Núcleo e relação certos (LAS) | PROIEL | Perseus | ITTB | CIRCSE | UDante |
+|---|---:|---:|---:|---:|---:|
+| Com arcos, aberto | 55,3% | 58,3% | 55,5% | 56,4% | 44,2% |
+| Com arcos, local | **71,2%** | **64,9%** | **79,1%** | **57,0%** | **56,2%** |
 
 ### Pontuação
 
@@ -130,11 +182,13 @@ O ponto de um prenome abreviado (`Cn. Pompeius`) não conta. Só arcos que
 atravessam uma fronteira recebem essas features, e só quando há pontuação dentro
 da frase; em texto sem pontuação elas não existem.
 
+Medido com a primeira versão do CRF e treino só em PROIEL e ITTB:
+
 | UAS | Perseus-test | ITTB-test |
 |---|---:|---:|
-| Modelo anterior, sem pontuação | 72,0% | 83,8% |
-| Modelo atual, texto pontuado | **74,5%** | **85,5%** |
-| Modelo atual, texto despontuado | 72,5% | 82,8% |
+| Sem as features, texto pontuado | 72,0% | 83,8% |
+| Com as features, texto pontuado | **74,5%** | **85,5%** |
+| Com as features, texto despontuado | 72,5% | 82,8% |
 
 As escolhas foram feitas em PROIEL-dev, ITTB-dev e Perseus-train; Perseus-test
 ficou reservado para esta medida. PROIEL não tem pontuação e não mudou (78,5% para
@@ -148,39 +202,26 @@ O que não funcionou e ficou de fora:
 - **Repetir no treino cada frase sem a pontuação.** Piorou PROIEL-dev em cerca de
   1 ponto, por dar mais peso ao latim do ITTB.
 
-### Mais treebanks
+### Escolha dos treebanks
 
-As tabelas acima usam só PROIEL e ITTB no treino. Somar CIRCSE-train (Sêneca e
-Tácito) e UDante-train (Dante), com 1.639 frases a mais, melhora o latim clássico
-e a poesia, sem mudar o ITTB. Um modelo só com LLCT e CIRCSE, ambos CC BY-SA 4.0,
-mede o que se perde sem as fontes não comerciais. Cada célula traz tokens certos
-do CRF / UAS / LAS do parser com os dois modelos:
+Medida com a primeira versão do CRF:
 
-| Teste | PROIEL + ITTB | + CIRCSE + UDante | LLCT + CIRCSE |
-|---|---:|---:|---:|
-| PROIEL | 93,2 / **78,7** / **71,5** | 93,2 / 78,2 / 71,1 | 86,2 / 66,2 / 55,0 |
-| Perseus-test | 86,4 / 74,5 / 63,6 | **86,7 / 75,5 / 65,0** | 85,1 / 70,0 / 58,5 |
-| ITTB | 94,7 / 85,5 / 78,7 | 94,7 / 85,5 / **78,8** | 85,7 / 67,8 / 54,6 |
-| CIRCSE | 82,6 / 62,9 / 52,7 | **84,7 / 65,9 / 56,9** | 84,2 / 64,0 / 55,8 |
-| UDante | 88,8 / 67,4 / 54,8 | **89,2 / 67,9 / 55,9** | 84,3 / 57,0 / 43,9 |
+- **CIRCSE e UDante** no treino local: em Perseus-test, a UAS foi de 74,5% para 75,5%; em
+  CIRCSE-test, de 62,9% para 65,9%. PROIEL, ITTB e UDante variaram dentro do ruído.
+- **LLCT** no treino local: descartado, porque baixou Perseus-train em cerca de 1 ponto de
+  UAS (amostra de 400 frases, um treino). São documentos legais de 774 a 897, com
+  grafia fora do padrão; a análise gold está no lattice em só 78% das palavras.
 
-- Treinar de novo com os arquivos em outra ordem muda os números em até 0,8 ponto.
-  Os ganhos em Perseus e CIRCSE se repetiram nas duas ordens; as diferenças em
-  PROIEL e UDante são do tamanho dessa variação.
-- As variantes foram escolhidas em PROIEL-dev, ITTB-dev, CIRCSE-dev, UDante-dev,
-  LLCT-dev e Perseus-train; os testes foram medidos depois da escolha.
-- Somar o LLCT ao treino foi descartado: baixou Perseus-train em cerca de 1 ponto de
-  UAS (amostra de 400 frases, um treino). São documentos legais de 774 a 897, com grafia fora do padrão: a análise
-  gold está no lattice do WORDS em só 78% das palavras, contra 96% a 98% em PROIEL,
-  Perseus, CIRCSE e ITTB. O acerto alto no próprio LLCT-test (UAS 93,5%) vem de fórmulas
-  repetidas e não indica qualidade geral.
+No modelo aberto, já com a média dos pesos e em quatro sementes, juntar o LLCT ao
+CIRCSE rendeu 0,5 ponto em PROIEL-dev e 1 ponto em ITTB-dev, empatou em Perseus-train e
+perdeu 1,4 em CIRCSE-dev. Só com CIRCSE, o modelo teria 174 kB.
 
 ### Limites
 
 - Os números não são comparáveis aos de parsers UD publicados: a medida
   ignora a pontuação e só usa frases de 2 a 40 palavras, e com a cópula finita como
   núcleo, que é a convenção deste parser.
-- Em poesia o acerto cai: 66,3% em Propércio e 62,5% em Ovídio (Perseus).
+- Em poesia o acerto cai: 65,0% de UAS em Ovídio (Perseus-test).
 - As relações seguem os treebanks, sem subtipo. Eles quase não usam `obl:cmp` nem
   `iobj`; por isso cinco fixtures com essas relações deixam de reconhecer a árvore
   gold quando o modelo está ativo.

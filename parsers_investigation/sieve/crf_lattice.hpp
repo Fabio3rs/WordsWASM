@@ -23,7 +23,7 @@ using Matrix = std::vector<std::vector<double>>;
 
 constexpr double impossible{-std::numeric_limits<double>::infinity()};
 // Bump whenever a feature template changes: old weights become meaningless.
-constexpr std::uint32_t feature_version{1U};
+constexpr std::uint32_t feature_version{2U};
 
 // Facts shared by many templates, computed once per candidate.
 struct View final {
@@ -42,9 +42,19 @@ struct View final {
 struct ViewToken final {
     std::uint64_t form{};
     bool function_word{};
-    bool can_be_finite{};
+    bool coordinator{};
     std::uint64_t parts{};          // bit set of parts of speech
     std::uint64_t governed_cases{}; // bit set of prepositional government
+    // What the finite readings allow; `only_finite` when there are no others.
+    bool can_be_finite{};
+    bool only_finite{true};
+    bool can_be_active{};
+    bool can_be_passive{};
+    bool third_person{};
+    std::uint64_t verb_kinds{}; // bit set
+    // The cases of the nominal readings, as a bit set.
+    std::uint64_t cases{};
+    bool only_nominal{true};
     std::vector<View> candidates;
 };
 

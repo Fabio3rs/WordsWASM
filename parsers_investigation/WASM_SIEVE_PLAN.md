@@ -1,6 +1,16 @@
 # Plano: peneira morfológica no WordsWASM
 
-Estado: proposta de 2026-12-28. Nada daqui está implementado no produto.
+Estado em 2026-12-28: proposta. A parte que cabe em `parsers_investigation` está pronta
+em [`sieve/`](sieve/); nada foi alterado no core, no WASM, no npm ou na página.
+
+| Parte | Situação |
+|---|---|
+| Inferência separada do treino, de JSON e de arquivos | pronta |
+| Formato binário e leitor | pronto; `train` já grava nesse formato, sem conversor |
+| Lattice a partir de `analyze_line`, com origens | pronto; idêntico ao anterior em 19.469 frases e 2.343 compostos |
+| Corte em frases e ordenação (`rank_line`) | pronto |
+| Calibração e escolha do modelo | prontas; ver [CRF.md](CRF.md) |
+| Mover `sieve/` para a raiz, Embind, TypeScript, página, pacote | a fazer |
 
 ## Resumo
 
@@ -34,24 +44,23 @@ ordenação possível hoje, sem contexto.
 | | Perseus-train | PROIEL-dev |
 |---|---:|---:|
 | Primeira leitura certa, só frequência | 58,7% | 65,6% |
-| Primeira leitura certa, CRF aberto | **82,8%** | **86,3%** |
+| Primeira leitura certa, CRF aberto | **83,7%** | **87,4%** |
 | Leituras por palavra, sem corte | 3,14 | 2,91 |
-| Corte 0,001: leituras / correta mantida / frases intactas | 2,40 / 99,4% / 94,5% | 2,19 / 99,4% / 95,6% |
-| Corte 0,01: leituras / correta mantida / frases intactas | 1,92 / 97,8% / 83,5% | 1,78 / 98,4% / 88,0% |
+| Corte 0,01: leituras / correta mantida / frases intactas | 2,52 / 99,8% / 98,0% | 2,28 / 99,8% / 98,0% |
+| Corte 0,03: leituras / correta mantida / frases intactas | 2,17 / 99,0% / 91,3% | 1,99 / 99,2% / 93,6% |
+| Corte 0,1: leituras / correta mantida / frases intactas | 1,76 / 97,2% / 79,4% | 1,63 / 98,1% / 85,3% |
 
-Com corte 0,01, cerca de 1 frase em cada 6 a 8 perde alguma leitura correta. Por isso
-o plano ordena e recolhe, mas não filtra.
+Quanto mais o corte reduz, mais frases perdem alguma leitura correta. Por isso o plano
+ordena e recolhe, mas não filtra.
 
 Custo, medido no build nativo com 930 frases de Perseus-test:
 
 | Medida | Valor |
 |---|---:|
-| `analyze_line` | 9,6 µs por palavra |
-| Montar o lattice como hoje, reanalisando o texto | 22,0 µs por palavra |
-| Inferência do CRF | 2,8 µs por palavra; 0,15 ms na pior frase |
-| Modelo em JSON, com gzip | 456 kB |
-| Modelo em binário | 262 kB; 210 kB com gzip |
-| Carga do binário | 2,3 ms (JSON: 26 ms) |
+| `analyze_line` | 8,8 µs por palavra |
+| `rank_line`: lattice, corte em frases e CRF | 3,9 µs por palavra; 0,22 ms na pior frase |
+| Modelo aberto | 261 kB; 204 kB com gzip |
+| Carga do modelo | 2,3 ms |
 | Para comparação, com gzip: `words_wasm.wasm` / `words-full.wwdb` | 232 kB / 1.258 kB |
 
 Tempos em WASM serão diferentes e só entram depois da fase 3.
@@ -64,7 +73,7 @@ Tempos em WASM serão diferentes e só entram depois da fase 3.
 | **B** | Segundo módulo WASM, alimentado pelos documentos JavaScript | Protege quem não usa a peneira, mas precisa converter nomes em texto de volta para enums e repete a libc++ | Reserva, se A passar do limite de tamanho |
 | **C** | Reescrever o CRF em TypeScript | Duplica o hashing de 64 bits e todas as features; um desvio degrada o resultado sem gerar erro | Descartada |
 | **D** | Acrescentar `probability` aos `hits` do esquema 6 | O esquema rejeita campos novos, e a política de versões exige major e outro esquema | Descartada |
-| **E** | Remover as leituras improváveis | Apaga leitura correta em 12% a 17% das frases; contraria "preferência pontua, não elimina" | Descartada |
+| **E** | Remover as leituras improváveis | Com um corte que reduza de verdade (0,1), apaga leitura correta em 15% a 21% das frases; contraria "preferência pontua, não elimina" | Descartada |
 
 ## Arquitetura
 
@@ -83,8 +92,8 @@ words_core (intacto)                      Engine::analyze_line
 
 | Vai para `sieve/` | Fica em `parsers_investigation/` |
 |---|---|
-| hashing, features, forward-backward, `Model::infer` | `Model::train`, AdaGrad, seleção de palavras funcionais |
-| leitor binário do modelo | leitor e gravador JSON; conversor JSON → binário |
+| hashing, features, forward-backward, `Model::infer` | `crf::train`, AdaGrad, seleção de palavras funcionais |
+| modelo de e para bytes | leitura e gravação de arquivos |
 | montagem do lattice e fusão de leituras iguais | propagação, arcos, decodificadores, avaliação |
 
 ## Decisões
@@ -95,61 +104,54 @@ O formato segue a ideia do WWDB: assinatura, versão e dados compactos. As chave
 gravadas como diferenças em *varint*; os pesos, em um byte cada.
 
 ```text
-"WWCR" 0D 0A 1A 0A | versão | versão das features | key_bits | léxico
-| nº de palavras | nº de pesos | (tamanho, bytes)* | (delta da chave, peso i8)*
+"WWCR" 0D 0A 1A 0A | versão | versão das features | key_bits | léxico | temperatura
+| nº de fontes | nº de palavras | nº de pesos | (tamanho, bytes)* | (delta da chave, peso i8)*
 ```
 
 O leitor valida os limites antes de alocar e devolve erro, sem lançar exceção:
 
 ```cpp
-enum class LoadError : std::uint8_t {
-    truncated, bad_magic, unsupported_version, corrupt
-};
-
-[[nodiscard]] std::expected<ModelImage, LoadError>
-load_model(std::span<const std::byte> bytes, std::uint32_t feature_version);
-
-// Bounds come before any allocation: each item takes at least one byte.
-if (*bits > maximum_key_bits || *lexical > 1U || *words > in.left() ||
-    *weights > in.left() / 2U) {
-    return std::unexpected{LoadError::corrupt};
-}
+[[nodiscard]] static std::expected<Model, LoadError>
+from_bytes(std::span<const std::byte> bytes);
+[[nodiscard]] std::vector<std::byte> to_bytes() const;
 ```
 
-Um protótipo fora do repositório confirmou o formato: pesos e palavras idênticos aos do
-JSON, 3.000 truncamentos rejeitados e 400 entradas danificadas sem erro de memória em
-ASan/UBSan. Dessas, 45 ainda eram bem formadas e foram aceitas: o leitor garante
-segurança, não integridade. O manifesto publica o SHA-256 de cada arquivo, mas hoje o
-JavaScript não o confere. Para o modelo, a página passa a conferir com
-`crypto.subtle.digest` antes de chamar `loadSieve`.
+As fontes do treino viajam dentro do modelo, para a atribuição não se perder. Os testes
+rejeitam todo truncamento, o formato JSON antigo, versões diferentes e bytes
+sobrando. Em 250 imagens danificadas ao acaso não houve erro de memória em ASan/UBSan;
+82 continuavam bem formadas e foram aceitas: o leitor garante segurança, não
+integridade. O manifesto publica o SHA-256 de cada arquivo, mas hoje o JavaScript não o
+confere. Para o modelo, a página passa a conferir com `crypto.subtle.digest` antes de
+chamar `loadSieve`.
 
 ### 2. Uma única análise do texto
 
-O lattice atual chama `analyze` por palavra e `analyze_text` por par, o que custa mais
-que o dobro do próprio `analyze_line`. Isso é desnecessário: quando reconhece um
-composto como *amata est*, `analyze_line` também devolve as duas palavras em
-`independent_tokens`. Nas 930 frases medidas, o número de palavras coincidiu em todas,
-e os 9 compostos traziam as duas partes.
+Quando reconhece um composto como *amata est*, `analyze_line` também devolve as duas
+palavras em `independent_tokens`. Por isso o lattice inteiro sai desse resultado:
 
 ```cpp
-struct Reading final {
-    crf::Candidate candidate;
-    std::vector<std::size_t> origins; // indices into the token's analyses
+struct RankedReading final {
+    double probability{};
+    bool compound{};
+    std::vector<std::size_t> origins; // into the word's analyses
 };
 
-// Uses the results the caller already has; never analyzes text again.
-[[nodiscard]] std::vector<std::vector<Reading>>
-make_lattice(const Database &database, std::span<const QueryResult> results);
+struct RankedWord final {
+    std::size_t result{};             // into the results of analyze_line
+    std::optional<std::size_t> token; // into its independent_tokens
+    std::vector<RankedReading> readings; // best first; empty when unknown
+};
+
+[[nodiscard]] std::vector<RankedWord>
+rank_line(const words::Database &database, const crf::Model &model,
+          std::string_view text, std::span<const words::QueryResult> results);
 ```
 
-`origins` é necessário porque a fusão junta análises equivalentes (32.425 viram 26.536
-na amostra) e hoje descarta de onde vieram. A regra de preferência da fusão usa
-`candidate_score`, de `parser.cpp`, e precisa ir junto: ela decide qual frequência o
-modelo vê.
+`origins` existe porque análises equivalentes são fundidas em uma leitura só.
 
 ### 3. Cortar o texto em frases
 
-O modelo foi treinado frase a frase, e suas features olham até três palavras para cada
+O modelo foi treinado frase a frase, e suas features olham até oito palavras para cada
 lado. `words_sieve` corta em `.`, `?` e `!` com um segundo passe de `TextTokenCursor`,
 exceto após prenome abreviado (`Cn. Pompeius`). Vírgula, dois-pontos e ponto e vírgula
 não cortam.
@@ -197,10 +199,10 @@ Os dados atravessam por `value_object` do Embind, como hoje.
 
 ### 5. Interface: recolher, não esconder
 
-Leituras abaixo de 0,01 ficam atrás de "mostrar *n* leituras improváveis"; as demais
+Leituras abaixo de 0,03 da melhor ficam atrás de "mostrar *n* leituras improváveis"; as demais
 aparecem por ordem de probabilidade. Uma chave liga e desliga a peneira, e o modelo só é
 baixado quando ela é ligada. A tela usa "mais provável", nunca "correta": em latim
-clássico, a primeira leitura erra em 14% a 17% das palavras.
+clássico, a primeira leitura erra em 13% a 16% das palavras.
 
 ### 6. Modelo separado do pacote MIT
 
@@ -214,8 +216,8 @@ Cada fase termina em um critério verificável; se falhar, para ali.
 
 | Fase | Entrega | Critério de aceite |
 |---|---|---|
-| **1. Separar** | Criar `sieve/`; `parsers_investigation` passa a usá-la | Mesmos resultados de antes: corpus sem modelo idêntico, probabilidades idênticas nos *dev sets*, testes em Clang, GCC 14 e ASan |
-| **2. Formato e lattice** | Leitor binário, `parsers_crf export`, `make_lattice` | Binário e JSON com probabilidades idênticas; lattice igual ao atual em todas as frases dos *dev sets*, ou diferenças explicadas; fuzzing do leitor |
+| **1. Separar** | *Pronta em `parsers_investigation/sieve/`.* Falta mover a pasta para a raiz | Mesmos resultados depois da mudança de lugar |
+| **2. Formato e lattice** | *Pronta.* | Cumprido: pesos e avaliação idênticos aos de antes da separação |
 | **3. WASM** | `loadSieve` e `analyzeLineRanked` no Embind | Aumento do `.wasm` de até 60 kB com gzip; diferença nativo–WASM abaixo de 1e-6; `analyzeLine` sem mudança |
 | **4. Pacote e web** | Tipos TypeScript, chave na página, textos em três idiomas | Testes npm e de tipos; sem o modelo, nenhum download a mais; modelo com SHA-256 errado é recusado; todas as leituras alcançáveis |
 | **5. Publicar** | Pacote do modelo e notas de versão | Licença decidida; treino reproduzível a partir dos commits fixados |
@@ -227,8 +229,7 @@ hipótese B volta à mesa. Pode ser ajustado antes da fase 3.
 
 - `-sFILESYSTEM=0` continua, e `vendor/json` segue fora do build Emscripten.
 - Um teste falha se `sieve/` incluir `<filesystem>`, `<fstream>`, `<iostream>` ou
-  `nlohmann`. Hoje `lattice_crf.hpp` inclui `<filesystem>`, e `lattice_crf.cpp` inclui
-  `<fstream>` e `nlohmann`; a fase 1 retira os três.
+  `nlohmann`. A verificação já existe no CMake de `parsers_investigation`.
 - `loadSieve` recebe apenas bytes. Quem baixa ou lê o arquivo é o JavaScript.
 
 ### Arquivos existentes que mudam
@@ -242,7 +243,7 @@ hipótese B volta à mesa. Pode ser ajustado antes da fase 3.
 | Risco | Tratamento |
 |---|---|
 | O tamanho do `.wasm` não foi medido: o `emcc` local é o 3.1.6, antigo demais para o projeto | Medir na fase 3 com o emsdk da CI, antes de tocar em npm ou web |
-| O modelo aberto erra mais que o local (Perseus-test: 85,1% contra 86,7%; PROIEL: 86,2% contra 93,2%) | O formato aceita qualquer modelo; quem treinar o seu pode carregá-lo |
+| O modelo aberto erra mais que o local (Perseus-test: 85,5% contra 87,3%; PROIEL: 87,0% contra 93,4%) | O formato aceita qualquer modelo; quem treinar o seu pode carregá-lo |
 | O modelo foi treinado com um WWDB específico, e mudanças no dicionário mudam os candidatos | Registrar o `datasetId` do treino no manifesto e reavaliar a cada versão do banco; não bloquear a carga |
 | A tabela de pesos ocupa 4 MiB no heap | Aceitar no início; há folga de tempo para uma tabela esparsa, se preciso |
 | Probabilidade lida como certeza | Texto da interface e documentação da API |
@@ -252,11 +253,13 @@ hipótese B volta à mesa. Pode ser ajustado antes da fase 3.
 - **C:** duas implementações das mesmas features divergiriam sem aviso.
 - **D:** quebra o contrato do esquema 6.
 - **E:** apaga leituras corretas.
-- **JSON no WASM:** exigiria `nlohmann` e arquivos no runtime; 11 vezes mais lento para
-  carregar e mais que o dobro do tamanho com gzip.
+- **JSON no WASM:** exigiria `nlohmann` no runtime; no protótipo, era 11 vezes mais lento
+  para carregar e tinha mais que o dobro do tamanho com gzip.
 - **Modelo de arcos no navegador:** 33 MB e cerca de 200 MB de memória.
 
 ## Decisão em aberto
 
 Publicar pesos derivados de treebanks CC BY-SA 4.0 é uma decisão de licença, não de
-código. As fases 1 a 4 não dependem dela.
+código. As fases 1 a 4 não dependem dela. A temperatura do modelo aberto foi ajustada
+também com Perseus e PROIEL, que não permitem uso comercial; para publicar, convém
+refazer esse único número só com CIRCSE-dev.

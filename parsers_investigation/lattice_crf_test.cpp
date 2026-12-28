@@ -163,6 +163,50 @@ void test_model() {
             "model did not survive a round trip");
 }
 
+// "Puella templum videt" but "templum cadit": the ending does not tell the
+// cases apart, the subject and the verb do.
+[[nodiscard]] crf::Example neuter_example(const std::string_view thing,
+                                          const bool object) {
+    using enum words::GrammaticalCase;
+    auto subject = noun(thing, nominative);
+    auto complement = noun(thing, accusative);
+    subject.features.gender = words::Gender::neuter;
+    complement.features.gender = words::Gender::neuter;
+    auto action = verb(object ? "uideo" : "cado", words::Mood::indicative);
+    action.verb_kind =
+        object ? words::VerbKind::transitive : words::VerbKind::intransitive;
+    crf::Example result;
+    if (object) {
+        result.sentence.push_back(
+            {.form = "puella", .candidates = {noun("puella", nominative)}});
+        result.gold.push_back({true});
+    }
+    result.sentence.push_back(
+        {.form = std::string{thing}, .candidates = {subject, complement}});
+    result.gold.push_back({!object, object});
+    result.sentence.push_back(
+        {.form = object ? "uidet" : "cadit", .candidates = {action}});
+    result.gold.push_back({true});
+    return result;
+}
+
+void test_case_evidence() {
+    std::vector<crf::Example> data;
+    for (const auto *thing : {"templum", "bellum", "oppidum", "donum"}) {
+        data.push_back(neuter_example(thing, true));
+        data.push_back(neuter_example(thing, false));
+    }
+    const auto model = crf::train(data, {});
+    for (const bool object : {true, false}) {
+        const auto unseen = neuter_example("saxum", object);
+        const auto posterior = model.infer(unseen.sentence);
+        const auto position = object ? 1UZ : 0UZ;
+        require(unseen.gold[position][posterior.best[position]],
+                "the clause did not decide the case of a neuter");
+        check_against_enumeration(model, unseen.sentence);
+    }
+}
+
 void test_image() {
     using enum crf::LoadError;
     auto model = crf::train(examples(), {});
@@ -389,6 +433,7 @@ int main() try {
     require(crf::normalize("Jūlia-Vēnit").starts_with("i"), "normalize");
     require(crf::normalize("Iuvenis") == "iuuenis", "normalize u/v");
     test_model();
+    test_case_evidence();
     test_image();
     test_compounds();
     test_treebank();

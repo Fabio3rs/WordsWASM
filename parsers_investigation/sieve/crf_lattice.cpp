@@ -57,6 +57,13 @@ enum class Feature : std::uint8_t {
     pair_government,
     pair_tags,
     pair_case_person,
+    verb_kinds_case,
+    verb_case_number,
+    verb_voice_case,
+    rivals_case,
+    rivals_verb_case,
+    coordinated_part,
+    coordinated_word,
 };
 
 template <typename... Values>
@@ -238,6 +245,106 @@ void add_clause_features(const std::vector<ViewToken> &tokens,
     }
 }
 
+[[nodiscard]] constexpr std::uint64_t
+case_bit(const words::GrammaticalCase value) noexcept {
+    return 1ULL << code(value);
+}
+
+struct NearestVerb final {
+    const ViewToken *token{};
+    std::size_t distance{};
+    bool after{};
+};
+
+// Beyond two words only an unambiguous verb counts: many nouns look finite.
+[[nodiscard]] NearestVerb nearest_verb(const std::vector<ViewToken> &tokens,
+                                       const std::size_t position) {
+    for (std::size_t distance = 1U; distance < tokens.size(); ++distance) {
+        for (const bool after : {true, false}) {
+            if (after ? position + distance >= tokens.size()
+                      : position < distance) {
+                continue;
+            }
+            const auto &other =
+                tokens[after ? position + distance : position - distance];
+            if (other.can_be_finite && (other.only_finite || distance <= 2U)) {
+                return {.token = &other, .distance = distance, .after = after};
+            }
+        }
+    }
+    return {};
+}
+
+// Endings often leave the case open (neuter "bellum", plural "templis"). What
+// decides is the clause: the verb, and whether another word already is its
+// subject or object.
+void add_case_features(const std::vector<ViewToken> &tokens,
+                       const std::size_t position, View &view) {
+    using enum Feature;
+    using enum words::GrammaticalCase;
+    if (!view.nominal) {
+        return;
+    }
+    constexpr std::size_t clause_reach{8U};
+    const auto &value = view.source->features;
+    const auto own_case = value.grammatical_case;
+    const auto verb = nearest_verb(tokens, position);
+    const auto kinds = verb.token == nullptr ? 0U : verb.token->verb_kinds;
+    const auto verb_can = [&](const bool ViewToken::*const property) {
+        return verb.token != nullptr && verb.token->*property;
+    };
+    bool has_nominative{};
+    bool has_accusative{};
+    const auto end = std::min(tokens.size(), position + clause_reach + 1U);
+    for (auto other = position - std::min(position, clause_reach); other < end;
+         ++other) {
+        if (other == position || !tokens[other].only_nominal) {
+            continue;
+        }
+        const auto cases = tokens[other].cases;
+        has_nominative = has_nominative || cases == case_bit(nominative) ||
+                         cases == (case_bit(nominative) | case_bit(vocative));
+        has_accusative = has_accusative || cases == case_bit(accusative);
+    }
+    view.keys.insert(
+        view.keys.end(),
+        {feature(verb_kinds_case, kinds, view.part, own_case),
+         feature(verb_case_number, kinds, view.noun_like, own_case,
+                 value.number, verb_can(&ViewToken::third_person),
+                 std::min(verb.distance, 4UZ), verb.after),
+         feature(verb_voice_case, view.noun_like, own_case,
+                 verb_can(&ViewToken::can_be_passive),
+                 verb_can(&ViewToken::can_be_active),
+                 verb_can(&ViewToken::third_person)),
+         feature(rivals_case, has_nominative, has_accusative, view.part,
+                 own_case, value.gender == words::Gender::neuter),
+         feature(rivals_verb_case, has_nominative, has_accusative, kinds,
+                 view.noun_like, own_case)});
+
+    // "bella et castra": the other side of a conjunction shares the case.
+    for (const bool after : {false, true}) {
+        if (after ? position + 2U >= tokens.size() : position < 2U) {
+            continue;
+        }
+        const auto &link = tokens[after ? position + 1U : position - 1U];
+        if (!link.coordinator) {
+            continue;
+        }
+        const auto &other = tokens[after ? position + 2U : position - 2U];
+        const bool same_case = (other.cases & case_bit(own_case)) != 0U;
+        const bool same_part =
+            std::ranges::any_of(other.candidates, [&](const View &candidate) {
+                return candidate.nominal && candidate.part == view.part &&
+                       candidate.grammatical_case == own_case;
+            });
+        view.keys.push_back(
+            feature(coordinated_part, after, view.part, same_part, same_case));
+        view.keys.push_back(feature(coordinated_word, after,
+                                    link.function_word ? link.form : 0U,
+                                    same_part, same_case));
+    }
+}
+
 void add_word_features(const std::vector<ViewToken> &tokens,
                        const std::size_t position, const bool lexical,
                        View &view) {
@@ -307,6 +414,33 @@ class LogSum final {
     double total_{impossible};
 };
 
+void add_reading(ViewToken &token, const View &view) {
+    const auto &source = *view.source;
+    token.parts |= 1ULL << view.part;
+    token.coordinator =
+        token.coordinator || source.part == words::PartOfSpeech::conjunction;
+    if (source.part == words::PartOfSpeech::preposition) {
+        token.governed_cases |= case_bit(source.features.governs_case);
+    }
+    if (view.finite) {
+        const auto &value = source.features;
+        const bool passive = value.voice == words::Voice::passive;
+        token.can_be_finite = true;
+        token.can_be_active = token.can_be_active || !passive;
+        token.can_be_passive = token.can_be_passive || passive;
+        token.third_person =
+            token.third_person || value.person == words::Person::third;
+        token.verb_kinds |= 1ULL << code(source.verb_kind);
+    } else {
+        token.only_finite = false;
+    }
+    if (view.nominal) {
+        token.cases |= case_bit(view.grammatical_case);
+    } else {
+        token.only_nominal = false;
+    }
+}
+
 } // namespace
 
 std::vector<ViewToken>
@@ -326,13 +460,7 @@ make_views(const Sentence &sentence,
         view.candidates.reserve(token.candidates.size());
         for (const auto &candidate : token.candidates) {
             view.candidates.push_back(make_view(candidate));
-            view.can_be_finite =
-                view.can_be_finite || view.candidates.back().finite;
-            view.parts |= 1ULL << code(candidate.part);
-            if (candidate.part == words::PartOfSpeech::preposition) {
-                view.governed_cases |= 1ULL
-                                       << code(candidate.features.governs_case);
-            }
+            add_reading(view, view.candidates.back());
         }
         tokens.push_back(std::move(view));
     }
@@ -342,6 +470,7 @@ make_views(const Sentence &sentence,
             add_own_features(view, lexical);
             add_context_features(tokens, position, view);
             add_clause_features(tokens, position, view);
+            add_case_features(tokens, position, view);
             add_word_features(tokens, position, lexical, view);
         }
     }

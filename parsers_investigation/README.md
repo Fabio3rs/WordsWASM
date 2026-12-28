@@ -42,6 +42,7 @@ Um modelo CRF treinado localmente pode ordenar as análises (`--crf-model`) ou
 listar as leituras plausíveis de cada palavra (`parsers_crf sieve`). Um segundo
 modelo escolhe as dependências (`--arc-model`). O treino, a
 avaliação por treebank e os limites estão em [CRF.md](CRF.md).
+O código que usa o modelo fica isolado em `sieve/`, sem JSON nem arquivos.
 A proposta de levar a peneira ao navegador está em
 [WASM_SIEVE_PLAN.md](WASM_SIEVE_PLAN.md).
 

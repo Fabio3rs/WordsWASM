@@ -34,7 +34,7 @@ modelos treinados derivam deles e também não são versionados nem distribuído
 | [UD_Latin-Perseus](https://github.com/UniversalDependencies/UD_Latin-Perseus) | `63aba6f`, obtido em 2026-12-28 | CC BY-NC-SA 2.5 | calibração (arquivo `train`) e teste; nunca treino |
 | [UD_Latin-CIRCSE](https://github.com/UniversalDependencies/UD_Latin-CIRCSE) | `751d211`, obtido em 2026-12-28 | CC BY-SA 4.0 | treino, calibração e teste |
 | [UD_Latin-UDante](https://github.com/UniversalDependencies/UD_Latin-UDante) | `7acfe95`, obtido em 2026-12-28 | contraditória: o README diz CC BY-NC-SA 3.0; o LICENSE, CC BY-SA 4.0; tratada como não comercial | treino, calibração e teste |
-| [UD_Latin-LLCT](https://github.com/UniversalDependencies/UD_Latin-LLCT) | `9c3ae5a`, obtido em 2026-12-28 | CC BY-SA 4.0 | só no experimento de modelo aberto |
+| [UD_Latin-LLCT](https://github.com/UniversalDependencies/UD_Latin-LLCT) | `9c3ae5a`, obtido em 2026-12-28 | CC BY-SA 4.0 | treino do modelo aberto |
 
 O arquivo de fixtures preserva a proveniência por item. `commit` vale
 `unversioned-local-snapshot` quando o pacote copiado não traz metadados Git; a
