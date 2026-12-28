@@ -20,17 +20,23 @@
   color: var(--muted);
 }
 
+/* One list per block of text. The browser skips those out of sight, without
+   which each new block would lay out the whole text again. An opened card takes
+   a row; "dense" fills the gap it leaves above. */
 .gloss {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 60rem;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+  grid-auto-flow: dense;
   gap: 0.5rem;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.gloss a {
-  display: block;
+.gloss__word {
+  width: 100%;
   height: 100%;
   padding: 0.55rem 0.75rem;
   border: 1px solid var(--line);
@@ -39,15 +45,22 @@
   color: var(--muted);
   font-size: 0.76rem;
   line-height: 1.4;
-  text-decoration: none;
+  text-align: left;
+  vertical-align: top;
+  white-space: pre-line;
 }
 
-.gloss a:hover,
-.gloss a:focus-visible {
+.gloss__word:hover,
+.gloss__word:focus-visible,
+.gloss__word[aria-expanded="true"] {
   border-color: var(--accent);
 }
 
-.gloss strong {
+.gloss__word[aria-expanded="true"] {
+  background: var(--accent-soft);
+}
+
+.gloss__word strong {
   display: block;
   color: var(--ink);
   font-family: Georgia, "Times New Roman", serif;
@@ -55,19 +68,31 @@
   font-weight: 600;
 }
 
-.gloss .is-doubtful {
+.gloss__word.is-doubtful {
   border-style: dashed;
   border-color: var(--warning);
 }
 
+.gloss + .gloss {
+  margin-top: 0.5rem;
+}
+
+.gloss__card {
+  grid-column: 1 / -1;
+}
+
+.gloss__card .query-card {
+  margin: 0;
+}
+
 .gloss-note {
-  margin: 0.6rem 0 1.5rem;
+  margin: 0 0 0.8rem;
   color: var(--muted);
   font-size: 0.78rem;
 }
 
-.query-card {
-  scroll-margin-top: 1rem;
+.query__actions .text-button {
+  margin: 0;
 }
 
 .ranked {

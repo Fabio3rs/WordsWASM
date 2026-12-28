@@ -1,7 +1,7 @@
 # Protótipo da peneira no navegador
 
 Uma página que mostra as leituras do WORDS ordenadas pelo contexto da frase, com a
-probabilidade de cada uma. As improváveis ficam recolhidas, nunca removidas. Serve para
+probabilidade de cada uma. Um clique na palavra abre todas as leituras. As improváveis ficam recolhidas, nunca removidas. Serve para
 experimentar; a página, os bindings e os pacotes do produto não mudam.
 
 O plano completo está em [WASM_SIEVE_PLAN.md](../WASM_SIEVE_PLAN.md).
@@ -33,7 +33,8 @@ node parsers_investigation/browser/check.mjs build/sieve-browser/site [TEXTO]
 
 `TEXTO` tem uma frase por linha. Para cada uma, o teste exige que os documentos sejam
 iguais aos de `analyzeLine`, que toda leitura aponte para um `hit` equivalente, que todo
-`hit` seja alcançável e que as probabilidades somem 1.
+`hit` seja alcançável, que as probabilidades somem 1 e que analisar em blocos dê o mesmo
+resultado.
 
 ## Peças
 
@@ -42,6 +43,7 @@ iguais aos de `analyzeLine`, que toda leitura aponte para um `hit` equivalente, 
 | `bindings.cpp` | Inclui `wasmsrc/main.cpp` e acrescenta `RankedAnalysisEngine` |
 | `sieve-engine.mjs` | Usa `words-engine.mjs` pelo `moduleFactory`; soma `loadSieve`, `loadNetwork` e `analyzeLineRanked` |
 | `index.html`, `app.mjs`, `sieve.css` | A página, sobre o `styles.css` do produto |
+| `blocks.mjs` | Corta um texto longo em blocos de frases |
 | `check.mjs` | O teste acima |
 
 `analyzeLineRanked(texto, {twoWords, useNetwork})` devolve os documentos do esquema 6, sem
@@ -62,4 +64,7 @@ palavra (`documents[document].tokens[token]`, ou o documento quando `token` é n
 ## Limites
 
 - A página só tem português, e não mostra todos os detalhes da página do produto.
-- Texto novo é analisado na thread da página. Um livro inteiro a travaria por um tempo.
+- A análise roda na thread da página, em blocos, com progresso e botão de parar. No Chrome,
+  20 mil palavras levam 3,8 s, sem parada maior que 0,3 s; 38 mil levam 7,2 s.
+- Os cortes ficam entre frases e não mudam nada. Texto sem pontuação é cortado a cada 6.000
+  caracteres, o que mudou a primeira leitura de 12 palavras em 20 mil.

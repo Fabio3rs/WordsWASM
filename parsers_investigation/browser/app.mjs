@@ -1,3 +1,4 @@
+import {splitBlocks} from "./blocks.mjs";
 import {createSieveEngine, readingHits} from "./sieve-engine.mjs";
 
 const find = (selector) => document.querySelector(selector);
@@ -9,6 +10,7 @@ const ui = {
   input: find("#latin-input"),
   sieve: find("#use-sieve"),
   network: find("#use-network"),
+  stop: find("#stop"),
   results: find("#results"),
 };
 
@@ -177,41 +179,52 @@ function plainWords(documents) {
   }));
 }
 
-function renderGloss(words) {
-  const list = element("ul", "gloss");
-  for (const [index, {text, readings}] of words.entries()) {
-    const link = element("a");
-    link.href = `#word-${index}`;
-    link.append(element("strong", "", text));
-    if (readings.length === 0) {
-      link.append("sem leitura");
-    } else {
-      const [best] = readings;
-      const [hit] = best.hits;
-      const all = traits(hit);
-      link.append(
-        best.compound ? `${title(hit)} (${hit.form.recognized})` : title(hit),
-        element("br"),
-        (hit.partOfSpeech === "verb" ? all.slice(1, 4) : all.slice(0, 3)).join(" · "),
-        element("br"), percent(best.probability));
-      if (best.probability < doubtful) link.className = "is-doubtful";
-    }
-    const item = element("li");
-    item.append(link);
-    list.append(item);
+// The best reading of a word; its card is only made when it is opened.
+function renderSummary({text, readings}, card) {
+  const button = element("button", "gloss__word");
+  button.type = "button";
+  button.setAttribute("aria-expanded", "false");
+  button.append(element("strong", "", text));
+  const lines = [];
+  if (readings.length === 0) {
+    lines.push("sem leitura");
+  } else if (readings[0].probability === null) {
+    lines.push(countReadings(readings));
+  } else {
+    const [{probability, compound, hits: [hit]}] = readings;
+    const all = traits(hit);
+    lines.push(
+      compound ? `${title(hit)} (${hit.form.recognized})` : title(hit),
+      (hit.partOfSpeech === "verb" ? all.slice(1, 4) : all.slice(0, 3)).join(" · "),
+      percent(probability));
+    if (probability < doubtful) button.classList.add("is-doubtful");
   }
-  return [list, element("p", "gloss-note",
-    "Leitura mais provável de cada palavra. Borda tracejada: abaixo de " +
-    `${percent(doubtful)}, vale conferir as outras.`)];
+  button.append(lines.join("\n"));
+
+  const item = element("li");
+  item.append(button);
+  let opened = null;
+  button.addEventListener("click", () => {
+    if (opened) {
+      opened.remove();
+      opened = null;
+    } else {
+      opened = element("li", "gloss__card");
+      opened.append(card());
+      item.after(opened);
+    }
+    button.setAttribute("aria-expanded", String(opened !== null));
+  });
+  return item;
 }
 
-function renderWord({text, document, readings}, index) {
+const countReadings = ({length}) => length === 1 ? "1 leitura" : `${length} leituras`;
+
+function renderWord({text, document, readings}) {
   const card = element("article", "query-card");
-  card.id = `word-${index}`;
   const header = element("header", "query-card__header");
   header.append(element("h2", "", text),
-    element("span", "part-of-speech", readings.length === 1
-      ? "1 leitura" : `${readings.length} leituras`));
+    element("span", "part-of-speech", countReadings(readings)));
   card.append(header);
   if (readings.length === 0) {
     const split = document.suggestions[0]?.segments
@@ -236,37 +249,72 @@ function renderWord({text, document, readings}, index) {
   return card;
 }
 
+// Lets the page draw and answer clicks between two blocks.
+const pause = () => new Promise((resolve) => setTimeout(resolve));
+
+// Starting an analysis, or asking to stop, ends the one before it.
+let current = 0;
+
 async function analyze() {
   const text = ui.input.value.trim();
   if (!engine || text === "") return;
-  ui.controls.disabled = true;
+  const run = ++current;
+  const ranked = ui.sieve.checked;
+  const useNetwork = ranked && ui.network.checked;
+  ui.network.disabled = !ranked;
   try {
-    const ranked = ui.sieve.checked;
-    const useNetwork = ranked && ui.network.checked;
     if (ranked) await requireModel("model", "loadSieve");
     if (useNetwork) await requireModel("network", "loadNetwork");
-    showStatus("Pronto", "is-ready");
+    if (run !== current) return;
 
+    const wordsIn = (block) => ranked
+      ? wordsOf(engine.analyzeLineRanked(block, {twoWords: true, useNetwork}))
+      : plainWords(engine.analyzeLine(block, {twoWords: true}));
     const start = performance.now();
-    const words = ranked
-      ? wordsOf(engine.analyzeLineRanked(text, {twoWords: true, useNetwork}))
-      : plainWords(engine.analyzeLine(text, {twoWords: true}));
+    const summary = element("p", "result-summary");
+    ui.results.replaceChildren(summary, ...(ranked ? [element("p", "gloss-note",
+      "Leitura mais provável de cada palavra; clique para ver todas. Borda " +
+      `tracejada: abaixo de ${percent(doubtful)}, vale conferir as outras.`)] : []));
+    const blocks = splitBlocks(text);
+    let done = 0;
+    let count = 0;
+    for (const block of blocks) {
+      const words = wordsIn(block);
+      count += words.length;
+      // Keeping every reading of a long text would take far more memory than
+      // analyzing the block again when one of its words is opened.
+      const list = element("ul", "gloss");
+      list.append(...words.map((word, index) =>
+        renderSummary(word, () => renderWord(wordsIn(block)[index]))));
+      ui.results.append(list);
+      if (++done === blocks.length) break;
+      showStatus(`Analisando… ${percent(done / blocks.length)}`);
+      ui.stop.hidden = false;
+      await pause();
+      if (run !== current) break;
+    }
     const elapsed = (performance.now() - start)
-      .toLocaleString("pt-BR", {maximumFractionDigits: 1});
-    ui.results.replaceChildren(
-      element("p", "result-summary", `Analisado em ${elapsed} ms`),
-      ...(ranked && words.length > 1 ? renderGloss(words) : []),
-      ...(words.length > 0 ? words.map(renderWord)
-        : [element("p", "empty-state", "Não há nenhuma palavra no texto.")]),
-    );
+      .toLocaleString("pt-BR", {maximumFractionDigits: 0});
+    summary.textContent = count === 0 ? "Não há nenhuma palavra no texto."
+      : `${count.toLocaleString("pt-BR")} ${count === 1 ? "palavra" : "palavras"} ` +
+        `em ${elapsed} ms${done < blocks.length ? " (interrompido)" : ""}`;
+    if (count === 1) ui.results.querySelector(".gloss__word").click();
+    if (run === current) finish();
   } catch (error) {
-    showStatus(`Não foi possível analisar: ${error.message}`, "is-error");
-  } finally {
-    ui.controls.disabled = false;
-    ui.network.disabled = !ui.sieve.checked;
+    if (run === current) finish(`Não foi possível analisar: ${error.message}`);
   }
 }
 
+function finish(problem) {
+  ui.stop.hidden = true;
+  if (problem) showStatus(problem, "is-error");
+  else showStatus("Pronto", "is-ready");
+}
+
+ui.stop.addEventListener("click", () => {
+  ++current;
+  finish();
+});
 ui.form.addEventListener("submit", (event) => {
   event.preventDefault();
   void analyze();
@@ -292,6 +340,7 @@ try {
   if (!response.ok) throw new Error(`assets.json: HTTP ${response.status}`);
   assets = await response.json();
   engine = await createSieveEngine({databaseBytes: await download(assets.database)});
+  ui.controls.disabled = false;
   await analyze();
 } catch (error) {
   showStatus(`Não foi possível iniciar: ${error.message}`, "is-error");

@@ -9,6 +9,7 @@ const [, , site, text] = process.argv;
 const file = (name) => resolve(site, name);
 const {createSieveEngine, readingHits} =
   await import(pathToFileURL(file("sieve-engine.mjs")).href);
+const {splitBlocks} = await import(pathToFileURL(file("blocks.mjs")).href);
 const moduleOptions = {wasmBinary: readFileSync(file("words_wasm.wasm"))};
 const engine = await createSieveEngine(
   {databaseBytes: new Uint8Array(readFileSync(file("words.wwdb"))), moduleOptions});
@@ -88,6 +89,22 @@ for (const line of lines) {
   counts.unranked += missing.size;
   for (const hit of missing) unranked.add(`${hit.form.recognized}: ${hit.lemma}`);
 }
+// The page analyzes a long text in blocks: same words, same probabilities.
+const joined = lines.join(" ");
+const flat = (part) => {
+  const analysis = engine.analyzeLineRanked(part, {twoWords: true, useNetwork: true});
+  return analysis.words.map((word) => word.readings.map((reading) =>
+    [reading.probability, readingHits(analysis, word, reading)]));
+};
+const whole = flat(joined);
+const sentences = splitBlocks(joined, {limit: Infinity});
+deepStrictEqual(sentences.flatMap(flat), whole, "blocks changed the result");
+counts.blocks = sentences.length;
+// Without punctuation a block may end inside a sentence; count what changes.
+const cut = splitBlocks(joined).flatMap(flat);
+deepStrictEqual(cut.length, whole.length);
+counts.changedByCuts = cut.filter((word, index) =>
+  JSON.stringify(word[0]?.[1]) !== JSON.stringify(whole[index][0]?.[1])).length;
 if (unranked.size > 0) console.log("hits without a reading:", [...unranked].slice(0, 20));
 deepStrictEqual(counts.unranked, 0, "some hits cannot be reached");
 console.log("sieve browser check: passed", counts);

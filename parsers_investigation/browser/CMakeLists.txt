@@ -74,6 +74,7 @@ add_custom_target(sieve_site ALL
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/index.html"
         "${CMAKE_CURRENT_SOURCE_DIR}/app.mjs"
+        "${CMAKE_CURRENT_SOURCE_DIR}/blocks.mjs"
         "${CMAKE_CURRENT_SOURCE_DIR}/sieve.css"
         "${CMAKE_CURRENT_SOURCE_DIR}/sieve-engine.mjs"
         "${words_root}/wasmsrc/words-engine.mjs"
