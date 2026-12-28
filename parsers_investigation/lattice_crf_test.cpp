@@ -207,6 +207,36 @@ void test_case_evidence() {
     }
 }
 
+// "Bello utitur" but "bello parcit": only the verb's lemma tells which case.
+void test_valency() {
+    using enum words::GrammaticalCase;
+    const auto example = [](const std::string_view thing,
+                            const bool dative_verb) {
+        const auto *const lemma = dative_verb ? "parco" : "utor";
+        crf::Example result;
+        result.sentence.push_back(
+            {.form = std::string{thing},
+             .candidates = {noun(thing, dative), noun(thing, ablative)}});
+        result.gold.push_back({dative_verb, !dative_verb});
+        result.sentence.push_back(
+            {.form = lemma,
+             .candidates = {verb(lemma, words::Mood::indicative)}});
+        result.gold.push_back({true});
+        return result;
+    };
+    std::vector<crf::Example> data;
+    for (const auto *thing : {"bellum", "templum", "donum", "oppidum"}) {
+        data.push_back(example(thing, true));
+        data.push_back(example(thing, false));
+    }
+    const auto model = crf::train(data, {});
+    for (const bool dative_verb : {true, false}) {
+        const auto unseen = example("saxum", dative_verb);
+        require(unseen.gold[0][model.infer(unseen.sentence).best[0]],
+                "the verb did not choose the case it takes");
+    }
+}
+
 void test_image() {
     using enum crf::LoadError;
     auto model = crf::train(examples(), {});
@@ -294,7 +324,9 @@ void test_treebank() {
     const auto &sentence = imported.sentences.front();
     require(sentence.id == "a" && sentence.source == "Test, book 1" &&
                 sentence.text == "In urbe manetque." &&
-                treebank::plain_text(sentence) == "In urbe manetque",
+                treebank::plain_text(sentence) == "In urbe manetque" &&
+                treebank::fragment(sentence, 1U, 2U).text == "urbe manetque" &&
+                !treebank::fragment(sentence, 1U, 2U).tokens[0].arc.known,
             "surface text was not rebuilt");
     const auto &preposition_arc = sentence.tokens[0].arc;
     require(preposition_arc.known && preposition_arc.head == 1U &&
@@ -434,6 +466,7 @@ int main() try {
     require(crf::normalize("Iuvenis") == "iuuenis", "normalize u/v");
     test_model();
     test_case_evidence();
+    test_valency();
     test_image();
     test_compounds();
     test_treebank();

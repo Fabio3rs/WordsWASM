@@ -47,6 +47,7 @@ constexpr std::string_view usage{
   parsers_crf calibrate --model FILE --conllu FILE [--conllu FILE ...]
   parsers_crf evaluate --model FILE --conllu FILE [--conllu FILE ...]
                        [--arcs FILE] [--strip-punctuation] [--pipeline] [--by-source] [--limit N]
+                       [--window N]
   parsers_crf sieve    --model FILE --text 'Latin text' [--keep RATIO]
 
 calibrate fits how certain the model claims to be on held-out text and stores
@@ -58,6 +59,7 @@ common options: --database FILE  --dataset-id ID  --jobs N
   --limit         deterministic random sample of N sentences
   --arcs          dependency arc model, trained and used on top of the CRF
   --strip-punctuation  read the treebank as unpunctuated text
+  --window        cut the sentences into pieces of N words, as typed queries
   --pipeline      also run dependency-mst with and without the model
   --keep          drop candidates below RATIO x the token's best (0.01)
 )"};
@@ -72,6 +74,7 @@ struct Options final {
     std::vector<std::filesystem::path> excluded;
     std::string text;
     std::size_t limit{};
+    std::size_t window{}; // zero: whole sentences
     std::size_t jobs{std::max(1U, std::thread::hardware_concurrency() / 2U)};
     double keep{0.01};
     bool pipeline{};
@@ -126,6 +129,8 @@ template <typename T>
             options.text = value();
         } else if (name == "--limit") {
             options.limit = parse_number<std::size_t>(value());
+        } else if (name == "--window") {
+            options.window = parse_number<std::size_t>(value());
         } else if (name == "--jobs") {
             options.jobs = std::max(1UZ, parse_number<std::size_t>(value()));
         } else if (name == "--epochs") {
@@ -199,6 +204,40 @@ template <typename T>
                       result[index + random() % (result.size() - index)]);
         }
         result.resize(options.limit);
+    }
+    return result;
+}
+
+[[nodiscard]] std::vector<GoldSentence>
+cut_windows(const std::vector<GoldSentence> &gold, const std::size_t length) {
+    std::vector<GoldSentence> result;
+    for (const auto &sentence : gold) {
+        for (std::size_t first = 0; first + length <= sentence.tokens.size();
+             first += length) {
+            result.push_back(
+                parsers::treebank::fragment(sentence, first, length));
+        }
+    }
+    return result;
+}
+
+// One short piece per sentence. People also look up single words and phrases,
+// and a model that saw only sentences misreads the edges of a phrase as the
+// edges of a sentence.
+[[nodiscard]] std::vector<GoldSentence>
+training_fragments(const std::vector<GoldSentence> &gold,
+                   const std::uint32_t seed) {
+    constexpr std::size_t longest{3U};
+    std::mt19937 random{seed};
+    std::vector<GoldSentence> result;
+    for (const auto &sentence : gold) {
+        const std::size_t length = 1U + random() % longest;
+        if (length < sentence.tokens.size()) {
+            const std::size_t first =
+                random() % (sentence.tokens.size() - length + 1U);
+            result.push_back(
+                parsers::treebank::fragment(sentence, first, length));
+        }
     }
     return result;
 }
@@ -490,7 +529,13 @@ build_arc_examples(const Model &model, const std::vector<GoldSentence> &gold,
 void train(const Options &options, const words::Engine &engine) {
     const auto gold = load_gold(options);
     auto examples = build_examples(engine, gold, options.jobs);
+    const auto whole = examples.size();
+    std::ranges::move(
+        build_examples(engine, training_fragments(gold, options.training.seed),
+                       options.jobs),
+        std::back_inserter(examples));
     auto model = parsers::crf::train(examples, options.training);
+    examples.resize(whole);
     std::vector<std::string> provenance;
     for (const auto &path : options.treebanks) {
         provenance.push_back(path.filename().string());
@@ -549,7 +594,10 @@ void calibrate(const Options &options, const words::Engine &engine) {
 
 void evaluate(const Options &options, const words::Engine &engine) {
     const auto model = parsers::crf::load(options.model);
-    const auto gold = load_gold(options);
+    auto gold = load_gold(options);
+    if (options.window != 0U) {
+        gold = cut_windows(gold, options.window);
+    }
     const auto examples = build_examples(engine, gold, options.jobs);
     constexpr std::uint64_t beam_width{512U};
     std::optional<parsers::arcs::Model> arc_model;

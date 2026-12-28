@@ -64,6 +64,11 @@ struct Import final {
 // The same words separated by spaces only.
 [[nodiscard]] std::string plain_text(const GoldSentence &sentence);
 
+// `count` words of the sentence as if someone had typed only those: without
+// punctuation and without arcs, whose heads may lie outside.
+[[nodiscard]] GoldSentence fragment(const GoldSentence &sentence,
+                                    std::size_t first, std::size_t count);
+
 [[nodiscard]] Import load_conllu(const std::filesystem::path &path);
 
 // One flag per candidate; empty when the token has no usable gold.

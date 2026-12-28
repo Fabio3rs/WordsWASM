@@ -527,6 +527,24 @@ std::string plain_text(const GoldSentence &sentence) {
     return text;
 }
 
+GoldSentence fragment(const GoldSentence &sentence, const std::size_t first,
+                      const std::size_t count) {
+    if (first > sentence.tokens.size() ||
+        count > sentence.tokens.size() - first) {
+        throw std::out_of_range{"fragment outside " + sentence.id};
+    }
+    GoldSentence result{
+        .id = sentence.id, .source = sentence.source, .text = {}, .tokens = {}};
+    const auto words = std::span{sentence.tokens}.subspan(first, count);
+    result.tokens.assign(words.begin(), words.end());
+    for (auto &token : result.tokens) {
+        token.arc = {};
+        token.punctuation.clear();
+    }
+    result.text = plain_text(result);
+    return result;
+}
+
 Import load_conllu(const std::filesystem::path &path) {
     std::ifstream input{path};
     if (!input) {

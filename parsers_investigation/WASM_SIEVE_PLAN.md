@@ -45,11 +45,11 @@ ordenação possível hoje, sem contexto.
 | | Perseus-train | PROIEL-dev |
 |---|---:|---:|
 | Primeira leitura certa, só frequência | 58,7% | 65,6% |
-| Primeira leitura certa, CRF | **87,3%** | **93,6%** |
+| Primeira leitura certa, CRF | **87,4%** | **93,5%** |
 | Leituras por palavra, sem corte | 3,14 | 2,91 |
-| Corte 0,01: leituras / correta mantida / frases intactas | 2,09 / 99,5% / 95,5% | 1,83 / 99,9% / 99,3% |
-| Corte 0,03: leituras / correta mantida / frases intactas | 1,80 / 98,9% / 90,8% | 1,60 / 99,8% / 98,1% |
-| Corte 0,1: leituras / correta mantida / frases intactas | 1,51 / 97,6% / 81,4% | 1,36 / 99,3% / 93,4% |
+| Corte 0,01: leituras / correta mantida / frases intactas | 2,06 / 99,5% / 95,5% | 1,81 / 99,9% / 99,3% |
+| Corte 0,03: leituras / correta mantida / frases intactas | 1,78 / 98,9% / 90,5% | 1,57 / 99,7% / 97,4% |
+| Corte 0,1: leituras / correta mantida / frases intactas | 1,50 / 97,4% / 79,0% | 1,35 / 99,2% / 93,2% |
 
 Quanto mais o corte reduz, mais frases perdem alguma leitura correta. Por isso o plano
 ordena e recolhe, mas não filtra.
@@ -60,7 +60,7 @@ Custo, medido no build nativo com 930 frases de Perseus-test:
 |---|---:|
 | `analyze_line` | 8,8 µs por palavra |
 | `rank_line`: lattice, corte em frases e CRF | 3,9 µs por palavra; 0,22 ms na pior frase |
-| Modelo não comercial | 670 kB; 476 kB com gzip |
+| Modelo não comercial | 735 kB; 517 kB com gzip |
 | Para comparação, com gzip: `words_wasm.wasm` / `words-full.wwdb` | 175 kB / 1.258 kB |
 
 Protótipo em WASM, montado numa cópia do projeto com Emscripten 5.0.6 e as mesmas
@@ -68,9 +68,11 @@ opções do build de produção (Node 22, mesmas 930 frases):
 
 | Medida | Sem a peneira | Com a peneira | Com a peneira em `-Os` |
 |---|---:|---:|---:|
-| `words_wasm.wasm` | 599 kB | 703 kB | 687 kB |
-| `words_wasm.wasm` com gzip | 175 kB | 213 kB (+37 kB) | 207 kB (+32 kB) |
-| Análise e ordenação, por palavra | – | 28 µs | 31 µs |
+| `words_wasm.wasm` | 599 kB | 706 kB | 687 kB* |
+| `words_wasm.wasm` com gzip | 175 kB | 213 kB (+38 kB) | 207 kB (+32 kB)* |
+| Análise e ordenação, por palavra | – | 27 µs | 31 µs* |
+
+\* Medido antes das features de regência.
 
 As 26.392 leituras saíram na mesma ordem e com as mesmas origens do build nativo; a
 maior diferença de probabilidade foi 9e-15. A carga do modelo levou de 5 a 17 ms.
@@ -84,7 +86,7 @@ O binding do protótipo é mínimo: o definitivo pode ocupar um pouco mais.
 | **B** | Segundo módulo WASM, alimentado pelos documentos JavaScript | Protege quem não usa a peneira, mas precisa converter nomes em texto de volta para enums e repete a libc++ | Reserva, se A passar do limite de tamanho |
 | **C** | Reescrever o CRF em TypeScript | Duplica o hashing de 64 bits e todas as features; um desvio degrada o resultado sem gerar erro | Descartada |
 | **D** | Acrescentar `probability` aos `hits` do esquema 6 | O esquema rejeita campos novos, e a política de versões exige major e outro esquema | Descartada |
-| **E** | Remover as leituras improváveis | Com um corte que reduza de verdade (0,1), apaga leitura correta em 7% a 19% das frases; contraria "preferência pontua, não elimina" | Descartada |
+| **E** | Remover as leituras improváveis | Com um corte que reduza de verdade (0,1), apaga leitura correta em 7% a 21% das frases; contraria "preferência pontua, não elimina" | Descartada |
 
 ## Arquitetura
 
@@ -231,8 +233,8 @@ nativo e WASM, tamanho e tempo.
 
 Falta, ainda dentro de `parsers_investigation`:
 
-1. **Medir o uso real.** Os números vêm de frases de 2 a 40 palavras de treebanks. Quem usa
-   a página também digita palavras soltas e trechos curtos.
+1. **Uso real.** *Medido em palavras soltas e trechos* e melhorado no treino
+   ([CRF.md](CRF.md)). Falta conferir com consultas de pessoas, não só com treebanks.
 2. **Estabilizar as features.** Elas mudaram na última versão, e cada mudança invalida os
    modelos já distribuídos.
 3. **Fechar a ligação com os `hits`** do esquema 6 em código. Hoje `rank_line` aponta para
@@ -253,7 +255,7 @@ Cada fase termina em um critério verificável; se falhar, para ali.
 | **5. Publicar** | Pacote do modelo e notas de versão | UDante com licença confirmada; treino reproduzível a partir dos commits fixados |
 
 **Limite de 60 kB:** é uma escolha minha, cerca de um terço do `.wasm` atual; o protótipo
-usou 37 kB. Se passar, a hipótese B volta à mesa.
+usou 38 kB. Se passar, a hipótese B volta à mesa.
 
 ### Como garantir "sem JSON e sem arquivos"
 

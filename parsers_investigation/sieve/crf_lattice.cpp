@@ -64,6 +64,8 @@ enum class Feature : std::uint8_t {
     rivals_verb_case,
     coordinated_part,
     coordinated_word,
+    verb_lemma_case,
+    verbal_noun_lemma_case,
 };
 
 template <typename... Values>
@@ -345,6 +347,46 @@ void add_case_features(const std::vector<ViewToken> &tokens,
     }
 }
 
+// Which cases a verb takes: "utor" an ablative, "parco" a dative. Every verb
+// the neighbour could be counts once.
+void add_valency_features(const std::vector<ViewToken> &tokens,
+                          const std::size_t position, View &view) {
+    using enum Feature;
+    if (!view.nominal) {
+        return;
+    }
+    const auto add_lemmas = [&](const Feature name, const ViewToken &other,
+                                const auto &accepted) {
+        std::vector<std::uint64_t> seen;
+        for (const auto &candidate : other.candidates) {
+            if (accepted(candidate) &&
+                std::ranges::find(seen, candidate.lemma) == seen.end()) {
+                seen.push_back(candidate.lemma);
+                view.keys.push_back(feature(name, candidate.lemma,
+                                            view.grammatical_case,
+                                            view.noun_like));
+            }
+        }
+    };
+    if (const auto verb = nearest_verb(tokens, position);
+        verb.token != nullptr) {
+        add_lemmas(verb_lemma_case, *verb.token,
+                   [](const View &candidate) { return candidate.finite; });
+    }
+    const auto verbal_noun = [](const View &candidate) {
+        return !candidate.finite &&
+               (candidate.source->part == words::PartOfSpeech::verb ||
+                candidate.source->part == words::PartOfSpeech::participle);
+    };
+    const auto end = std::min(tokens.size(), position + 3U);
+    for (auto other = position - std::min(position, 2UZ); other < end;
+         ++other) {
+        if (other != position) {
+            add_lemmas(verbal_noun_lemma_case, tokens[other], verbal_noun);
+        }
+    }
+}
+
 void add_word_features(const std::vector<ViewToken> &tokens,
                        const std::size_t position, const bool lexical,
                        View &view) {
@@ -472,6 +514,9 @@ make_views(const Sentence &sentence,
             add_clause_features(tokens, position, view);
             add_case_features(tokens, position, view);
             add_word_features(tokens, position, lexical, view);
+            if (lexical) {
+                add_valency_features(tokens, position, view);
+            }
         }
     }
     return tokens;

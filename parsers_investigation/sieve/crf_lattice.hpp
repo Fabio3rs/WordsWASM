@@ -23,7 +23,7 @@ using Matrix = std::vector<std::vector<double>>;
 
 constexpr double impossible{-std::numeric_limits<double>::infinity()};
 // Bump whenever a feature template changes: old weights become meaningless.
-constexpr std::uint32_t feature_version{2U};
+constexpr std::uint32_t feature_version{3U};
 
 // Facts shared by many templates, computed once per candidate.
 struct View final {

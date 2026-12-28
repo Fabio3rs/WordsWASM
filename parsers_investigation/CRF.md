@@ -60,22 +60,22 @@ análises de origem do WORDS; nenhuma é removida.
 Três modelos, treinados sem nenhuma frase idêntica às dos conjuntos de
 desenvolvimento e teste:
 
-- **Local:** PROIEL, ITTB, CIRCSE e UDante; 36.747 frases, 350 mil pesos, 701 kB
-  (495 kB com gzip).
-- **Não comercial:** PROIEL, ITTB e UDante, todos tratados como CC BY-NC-SA; 670 kB
-  (476 kB com gzip). É o escolhido para distribuir.
-- **Aberto:** LLCT e CIRCSE, ambos CC BY-SA 4.0; 6.048 frases, 128 mil pesos, 261 kB
-  (204 kB com gzip).
+- **Local:** PROIEL, ITTB, CIRCSE e UDante; 36.747 frases, 385 mil pesos, 771 kB
+  (540 kB com gzip).
+- **Não comercial:** PROIEL, ITTB e UDante, todos tratados como CC BY-NC-SA; 35.867 frases, 367 mil pesos,
+  735 kB (517 kB com gzip). É o escolhido para distribuir.
+- **Aberto:** LLCT e CIRCSE, ambos CC BY-SA 4.0; 6.048 frases, 140 mil pesos, 284 kB
+  (220 kB com gzip).
 
 Conjuntos de teste, usados só depois de todas as escolhas:
 
 | Tokens certos | PROIEL | Perseus | ITTB | CIRCSE | UDante |
 |---|---:|---:|---:|---:|---:|
-| Só frequência | 66,3% | 61,8% | 66,2% | – | – |
+| Só frequência | 66,3% | 61,8% | 66,2% | 59,1% | 66,4% |
 | Parser manual | 72,7% | 68,2% | 69,9% | – | – |
-| CRF aberto | 87,0% | 85,5% | 87,1% | 84,3% | 85,7% |
-| CRF não comercial | **93,6%** | 87,0% | **95,4%** | 83,3% | **90,3%** |
-| CRF local | 93,4% | **87,3%** | 95,3% | **85,0%** | **90,3%** |
+| CRF aberto | 87,3% | 85,4% | 86,6% | 84,6% | 85,3% |
+| CRF não comercial | 93,1% | 87,2% | **95,6%** | 83,1% | 90,4% |
+| CRF local | **93,3%** | **87,4%** | **95,6%** | **85,3%** | **90,5%** |
 
 Peneira com `--keep 0.01` (separa leituras cem vezes menos prováveis que a melhor da
 palavra):
@@ -83,9 +83,26 @@ palavra):
 | | PROIEL | Perseus | ITTB |
 |---|---:|---:|---:|
 | Leituras por palavra, sem corte | 2,95 | 3,01 | 3,25 |
-| Local: leituras / correta mantida / frases intactas | 1,81 / 99,9% / 99,5% | 2,05 / 99,6% / 97,5% | 1,70 / 100,0% / 99,7% |
-| Não comercial: leituras / correta mantida / frases intactas | 1,85 / 100,0% / 99,7% | 2,09 / 99,7% / 97,8% | 1,74 / 100,0% / 99,9% |
-| Aberto: leituras / correta mantida / frases intactas | 2,31 / 99,7% / 97,6% | 2,48 / 99,9% / 99,4% | 2,40 / 99,9% / 99,2% |
+| Local: leituras / correta mantida / frases intactas | 1,79 / 99,9% / 99,7% | 2,01 / 99,6% / 97,2% | 1,69 / 99,9% / 99,7% |
+| Não comercial: leituras / correta mantida / frases intactas | 1,82 / 100,0% / 99,6% | 2,07 / 99,6% / 97,0% | 1,71 / 100,0% / 99,6% |
+| Aberto: leituras / correta mantida / frases intactas | 2,30 / 99,7% / 97,1% | 2,47 / 99,8% / 98,5% | 2,39 / 99,9% / 99,0% |
+
+### Palavras soltas e trechos curtos
+
+Quem usa a página nem sempre digita uma frase. Aqui os mesmos conjuntos de teste foram
+cortados em trechos, sem pontuação, e cada um foi analisado sozinho (`--window N`).
+Modelo não comercial; entre parênteses, a versão treinada só com frases inteiras:
+
+| Tokens certos | PROIEL | Perseus | ITTB | CIRCSE | UDante |
+|---|---:|---:|---:|---:|---:|
+| 1 palavra, só frequência | 66,3% | 61,9% | 66,2% | 59,2% | 66,5% |
+| 1 palavra | 85,7% (82,1%) | 80,3% (76,3%) | 86,1% (81,1%) | 76,7% (73,1%) | 83,0% (77,7%) |
+| 2 palavras | 89,5% (88,3%) | 83,3% (81,1%) | 91,3% (89,3%) | 79,5% (77,6%) | 86,4% (84,2%) |
+| 3 palavras | 90,5% (90,1%) | 84,9% (83,1%) | 92,2% (91,1%) | 80,7% (79,7%) | 87,5% (86,3%) |
+
+Sem contexto, a palavra solta tem um teto: escolher sempre a melhor leitura fixa de cada
+forma acertaria de 91% a 94%. O corte de 0,01 mantém a leitura correta em pelo menos 99,5% dos
+casos em todos os tamanhos.
 
 ### Calibração
 
@@ -96,9 +113,9 @@ comercial, sem CIRCSE-dev.
 
 | | Temperatura | Erro nos conjuntos de ajuste | Erro nos testes |
 |---|---:|---:|---:|
-| Local | 1,45 | 2,8% → 0,8% | 1,0% a 2,5% |
-| Não comercial | 1,50 | 2,8% → 1,1% | 1,0% a 2,8% |
-| Aberto | 1,65 | 4,7% → 1,5% | 1,6% a 3,1% |
+| Local | 1,45 | 2,6% → 0,9% | 1,1% a 2,5% |
+| Não comercial | 1,50 | 2,9% → 0,9% | 1,1% a 2,8% |
+| Aberto | 1,70 | 5,0% → 1,7% | 1,3% a 3,1% |
 
 O erro é a distância média entre a certeza afirmada e o acerto, em dez faixas. A
 sequência mais provável não muda. O corte de 0,01 fica mais prudente: descarta menos
@@ -113,7 +130,21 @@ e quase não perde leituras corretas.
   nominativo ou acusativo certo e caso do outro lado de uma conjunção. Ganhou de 0,1 a
   0,6 ponto na maioria dos conjuntos de desenvolvimento, em duas sementes.
 
-Não ajudaram: mais épocas, ignorar o léxico em parte das frases e treinar sem
+- **Trechos no treino:** cada frase entra também com um trecho sorteado de 1 a 3 palavras.
+  Antes, o modelo tomava o começo e o fim de um trecho por começo e fim de frase. As frases
+  inteiras não mudaram.
+- **Regência:** o lema dos verbos próximos, combinado com o caso. Em seis sementes, ganhou
+  de 0,1 a 0,3 ponto em frases inteiras nos cinco conjuntos de desenvolvimento.
+
+Testado e não adotado:
+
+- Lemas vizinhos, terminações da palavra e concordância a até oito palavras: ganhos dentro
+  do ruído, e os lemas vizinhos aumentam o modelo em 40%.
+- Média de três treinos num só modelo: 0,1 a 0,3 ponto por três vezes o tempo de treino.
+- Perseus-train no treino: cerca de 0,3 ponto em CIRCSE. Vale para um modelo final, mas
+  retira a melhor medida de texto novo enquanto o modelo ainda muda.
+
+Também não ajudaram: mais épocas, ignorar o léxico em parte das frases e treinar sem
 léxico. Mais regularização só reduziu o excesso de certeza.
 
 Metade dos erros restantes é de caso, sobretudo nominativo por acusativo em neutros e
@@ -130,7 +161,8 @@ entre o WORDS e os treebanks.
   duas leituras, ambas contam como certas.
 - Perseus nunca entrou no treino e é a estimativa mais honesta para texto novo. O
   arquivo `train` dele serve para escolhas e calibração; os números acima são só do
-  arquivo `test`. Ali o pior caso é Ovídio, com 83,7%.
+  arquivo `test`. Ali o pior caso do modelo não
+  comercial é Ovídio, com 83,0%.
 - Trocar a ordem das frases de treino muda os números em até 0,7 ponto.
 - O modelo só ordena (S018). Quem elimina continua sendo a gramática, e o conjunto
   de análises aceitas é o mesmo com ou sem ele. A peneira é uma saída à parte.
@@ -170,14 +202,16 @@ Conjuntos de teste, com os mesmos treinos da seção de resultados:
 | Núcleo certo (UAS) | PROIEL | Perseus | ITTB | CIRCSE | UDante |
 |---|---:|---:|---:|---:|---:|
 | Parser manual | 42,1% | 44,3% | 40,4% | – | – |
-| Parser + CRF local | 46,8% | 49,9% | 47,1% | – | – |
-| Com arcos, aberto | 66,6% | 69,8% | 68,8% | 64,6% | 57,5% |
-| Com arcos, local | **78,4%** | **75,5%** | **85,6%** | **65,9%** | **68,1%** |
+| Parser + CRF local (versão anterior) | 46,8% | 49,9% | 47,1% | – | – |
+| Com arcos, aberto | 67,1% | 70,2% | 69,1% | 64,6% | 58,1% |
+| Com arcos, não comercial | **78,6%** | 74,7% | 85,4% | 63,0% | **67,9%** |
+| Com arcos, local | 78,2% | **75,3%** | **85,5%** | **65,9%** | **67,9%** |
 
 | Núcleo e relação certos (LAS) | PROIEL | Perseus | ITTB | CIRCSE | UDante |
 |---|---:|---:|---:|---:|---:|
-| Com arcos, aberto | 55,3% | 58,3% | 55,5% | 56,4% | 44,2% |
-| Com arcos, local | **71,2%** | **64,9%** | **79,1%** | **57,0%** | **56,2%** |
+| Com arcos, aberto | 55,5% | 58,8% | 55,7% | 56,5% | 44,6% |
+| Com arcos, não comercial | **71,4%** | 64,5% | **78,9%** | 53,5% | 56,2% |
+| Com arcos, local | 71,1% | **64,9%** | **78,9%** | **57,3%** | **56,4%** |
 
 ### Pontuação
 
@@ -227,7 +261,8 @@ perdeu 1,4 em CIRCSE-dev. Só com CIRCSE, o modelo teria 174 kB.
 - Os números não são comparáveis aos de parsers UD publicados: a medida
   ignora a pontuação e só usa frases de 2 a 40 palavras, e com a cópula finita como
   núcleo, que é a convenção deste parser.
-- Em poesia o acerto cai: 65,0% de UAS em Ovídio (Perseus-test).
+- Em poesia o acerto cai: 63,6% de UAS em Ovídio (Perseus-test, modelo não
+  comercial).
 - As relações seguem os treebanks, sem subtipo. Eles quase não usam `obl:cmp` nem
   `iobj`; por isso cinco fixtures com essas relações deixam de reconhecer a árvore
   gold quando o modelo está ativo.
