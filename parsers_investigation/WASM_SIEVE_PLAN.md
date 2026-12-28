@@ -27,16 +27,17 @@ Estado: proposta de 2026-12-28. Nada daqui está implementado no produto.
 
 ### Medidas que sustentam o plano
 
-Qualidade do modelo aberto nos conjuntos de desenvolvimento. "Só frequência" é a
+Qualidade do modelo aberto nos conjuntos de desenvolvimento completos (1.325 e 1.192
+frases). "Só frequência" é a
 ordenação possível hoje, sem contexto.
 
 | | Perseus-train | PROIEL-dev |
 |---|---:|---:|
-| Primeira leitura certa, só frequência | 58,8% | 65,6% |
-| Primeira leitura certa, CRF aberto | **82,7%** | **86,8%** |
-| Leituras por palavra, sem corte | 3,15 | 2,93 |
-| Corte 0,001: leituras / correta mantida / frases intactas | 2,40 / 99,5% / 95,3% | 2,19 / 99,5% / 95,9% |
-| Corte 0,01: leituras / correta mantida / frases intactas | 1,93 / 98,0% / 84,3% | 1,77 / 98,4% / 87,7% |
+| Primeira leitura certa, só frequência | 58,7% | 65,6% |
+| Primeira leitura certa, CRF aberto | **82,8%** | **86,3%** |
+| Leituras por palavra, sem corte | 3,14 | 2,91 |
+| Corte 0,001: leituras / correta mantida / frases intactas | 2,40 / 99,4% / 94,5% | 2,19 / 99,4% / 95,6% |
+| Corte 0,01: leituras / correta mantida / frases intactas | 1,92 / 97,8% / 83,5% | 1,78 / 98,4% / 88,0% |
 
 Com corte 0,01, cerca de 1 frase em cada 6 a 8 perde alguma leitura correta. Por isso
 o plano ordena e recolhe, mas não filtra.
@@ -63,7 +64,7 @@ Tempos em WASM serão diferentes e só entram depois da fase 3.
 | **B** | Segundo módulo WASM, alimentado pelos documentos JavaScript | Protege quem não usa a peneira, mas precisa converter nomes em texto de volta para enums e repete a libc++ | Reserva, se A passar do limite de tamanho |
 | **C** | Reescrever o CRF em TypeScript | Duplica o hashing de 64 bits e todas as features; um desvio degrada o resultado sem gerar erro | Descartada |
 | **D** | Acrescentar `probability` aos `hits` do esquema 6 | O esquema rejeita campos novos, e a política de versões exige major e outro esquema | Descartada |
-| **E** | Remover as leituras improváveis | Apaga leitura correta em 12% a 16% das frases; contraria "preferência pontua, não elimina" | Descartada |
+| **E** | Remover as leituras improváveis | Apaga leitura correta em 12% a 17% das frases; contraria "preferência pontua, não elimina" | Descartada |
 
 ## Arquitetura
 
@@ -199,7 +200,7 @@ Os dados atravessam por `value_object` do Embind, como hoje.
 Leituras abaixo de 0,01 ficam atrás de "mostrar *n* leituras improváveis"; as demais
 aparecem por ordem de probabilidade. Uma chave liga e desliga a peneira, e o modelo só é
 baixado quando ela é ligada. A tela usa "mais provável", nunca "correta": em latim
-clássico, a primeira leitura erra em 13% a 17% das palavras.
+clássico, a primeira leitura erra em 14% a 17% das palavras.
 
 ### 6. Modelo separado do pacote MIT
 
