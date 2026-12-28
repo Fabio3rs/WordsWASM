@@ -10,7 +10,8 @@ em [`sieve/`](sieve/); nada foi alterado no core, no WASM, no npm ou na página.
 | Lattice a partir de `analyze_line`, com origens | pronto; idêntico ao anterior em 19.469 frases e 2.343 compostos |
 | Corte em frases e ordenação (`rank_line`) | pronto |
 | Calibração e escolha do modelo | prontas; ver [CRF.md](CRF.md) |
-| Mover `sieve/` para a raiz, Embind, TypeScript, página, pacote | a fazer |
+| Protótipo em WASM, numa cópia do projeto | medido |
+| Sair de `parsers_investigation`: Embind, TypeScript, página, pacote | espera as condições de [Quando sair daqui](#quando-sair-daqui) |
 
 ## Resumo
 
@@ -22,8 +23,8 @@ em [`sieve/`](sieve/); nada foi alterado no core, no WASM, no npm ou na página.
 - **O que o WASM recebe:** o modelo como bytes binários, do mesmo jeito que já recebe
   o WWDB. **Sem JSON, sem arquivos e sem `iostream`** no runtime.
 - **O que fica fora:** o modelo de arcos (33 MB), o treino e os treebanks.
-- **O que decide se segue:** o aumento do `.wasm`, ainda não medido (fase 3), e a
-  licença do modelo (fase 5).
+- **O que decide se segue:** as condições de [Quando sair daqui](#quando-sair-daqui). O
+  aumento do `.wasm` foi medido e cabe no limite.
 
 ## Contexto
 
@@ -31,24 +32,24 @@ em [`sieve/`](sieve/); nada foi alterado no core, no WASM, no npm ou na página.
 |---|---|
 | Objetivo | Reduzir o que a pessoa precisa ler, sem modelo de linguagem |
 | Restrições | `words_core` intacto; runtime WASM sem JSON e sem arquivos; esquema 6 fechado; C++23 com GCC 14+ e Clang 19+ |
-| Modelo | `open`: treinado só com LLCT e CIRCSE (CC BY-SA 4.0) |
+| Modelo | Não comercial: treinado com PROIEL, ITTB e UDante, nesta ordem; distribuído à parte |
 | Sucesso | Leitura correta mais vezes em primeiro lugar, sem perder nenhuma, com o mesmo resultado no nativo e no WASM |
 | Suposição | O modelo é opcional: sem ele, nada muda para quem usa o pacote hoje |
 
 ### Medidas que sustentam o plano
 
-Qualidade do modelo aberto nos conjuntos de desenvolvimento completos (1.325 e 1.192
+Qualidade do modelo não comercial nos conjuntos de desenvolvimento completos (1.325 e 1.192
 frases). "Só frequência" é a
 ordenação possível hoje, sem contexto.
 
 | | Perseus-train | PROIEL-dev |
 |---|---:|---:|
 | Primeira leitura certa, só frequência | 58,7% | 65,6% |
-| Primeira leitura certa, CRF aberto | **83,7%** | **87,4%** |
+| Primeira leitura certa, CRF | **87,3%** | **93,6%** |
 | Leituras por palavra, sem corte | 3,14 | 2,91 |
-| Corte 0,01: leituras / correta mantida / frases intactas | 2,52 / 99,8% / 98,0% | 2,28 / 99,8% / 98,0% |
-| Corte 0,03: leituras / correta mantida / frases intactas | 2,17 / 99,0% / 91,3% | 1,99 / 99,2% / 93,6% |
-| Corte 0,1: leituras / correta mantida / frases intactas | 1,76 / 97,2% / 79,4% | 1,63 / 98,1% / 85,3% |
+| Corte 0,01: leituras / correta mantida / frases intactas | 2,09 / 99,5% / 95,5% | 1,83 / 99,9% / 99,3% |
+| Corte 0,03: leituras / correta mantida / frases intactas | 1,80 / 98,9% / 90,8% | 1,60 / 99,8% / 98,1% |
+| Corte 0,1: leituras / correta mantida / frases intactas | 1,51 / 97,6% / 81,4% | 1,36 / 99,3% / 93,4% |
 
 Quanto mais o corte reduz, mais frases perdem alguma leitura correta. Por isso o plano
 ordena e recolhe, mas não filtra.
@@ -59,8 +60,7 @@ Custo, medido no build nativo com 930 frases de Perseus-test:
 |---|---:|
 | `analyze_line` | 8,8 µs por palavra |
 | `rank_line`: lattice, corte em frases e CRF | 3,9 µs por palavra; 0,22 ms na pior frase |
-| Modelo aberto | 261 kB; 204 kB com gzip |
-| Carga do modelo | 2,3 ms |
+| Modelo não comercial | 670 kB; 476 kB com gzip |
 | Para comparação, com gzip: `words_wasm.wasm` / `words-full.wwdb` | 175 kB / 1.258 kB |
 
 Protótipo em WASM, montado numa cópia do projeto com Emscripten 5.0.6 e as mesmas
@@ -73,7 +73,7 @@ opções do build de produção (Node 22, mesmas 930 frases):
 | Análise e ordenação, por palavra | – | 28 µs | 31 µs |
 
 As 26.392 leituras saíram na mesma ordem e com as mesmas origens do build nativo; a
-maior diferença de probabilidade foi 9e-15. A carga do modelo aberto levou menos de 5 ms.
+maior diferença de probabilidade foi 9e-15. A carga do modelo levou de 5 a 17 ms.
 O binding do protótipo é mínimo: o definitivo pode ocupar um pouco mais.
 
 ## Hipóteses e crítica
@@ -84,7 +84,7 @@ O binding do protótipo é mínimo: o definitivo pode ocupar um pouco mais.
 | **B** | Segundo módulo WASM, alimentado pelos documentos JavaScript | Protege quem não usa a peneira, mas precisa converter nomes em texto de volta para enums e repete a libc++ | Reserva, se A passar do limite de tamanho |
 | **C** | Reescrever o CRF em TypeScript | Duplica o hashing de 64 bits e todas as features; um desvio degrada o resultado sem gerar erro | Descartada |
 | **D** | Acrescentar `probability` aos `hits` do esquema 6 | O esquema rejeita campos novos, e a política de versões exige major e outro esquema | Descartada |
-| **E** | Remover as leituras improváveis | Com um corte que reduza de verdade (0,1), apaga leitura correta em 15% a 21% das frases; contraria "preferência pontua, não elimina" | Descartada |
+| **E** | Remover as leituras improváveis | Com um corte que reduza de verdade (0,1), apaga leitura correta em 7% a 19% das frases; contraria "preferência pontua, não elimina" | Descartada |
 
 ## Arquitetura
 
@@ -210,16 +210,35 @@ Os dados atravessam por `value_object` do Embind, como hoje.
 
 ### 5. Interface: recolher, não esconder
 
-Leituras abaixo de 0,03 da melhor ficam atrás de "mostrar *n* leituras improváveis"; as demais
+Leituras abaixo de 0,01 da melhor ficam atrás de "mostrar *n* leituras improváveis"; as demais
 aparecem por ordem de probabilidade. Uma chave liga e desliga a peneira, e o modelo só é
 baixado quando ela é ligada. A tela usa "mais provável", nunca "correta": em latim
-clássico, a primeira leitura erra em 13% a 16% das palavras.
+clássico, a primeira leitura erra em 6% a 13% das palavras.
 
 ### 6. Modelo separado do pacote MIT
 
-O modelo deriva de treebanks CC BY-SA 4.0, e o pacote `wordswasm` é MIT. A proposta é um
-pacote próprio, com licença, atribuição a LLCT e CIRCSE, versões dos treebanks e SHA-256
+O modelo deriva de treebanks CC BY-NC-SA, e o pacote `wordswasm` é MIT. A proposta é um
+pacote próprio, com licença CC BY-NC-SA, atribuição a PROIEL, ITTB e UDante, versões dos treebanks e SHA-256
 do binário. O repositório continua sem modelos nem treebanks.
+
+## Quando sair daqui
+
+Não há pressa em mover `sieve/` para a raiz: ela já é isolada e pode ser ligada ao WASM
+de onde está. Mover só faz sentido quando a peneira virar parte mantida do produto.
+
+Já maduro: inferência, formato do modelo, isolamento de JSON e arquivos, igualdade entre
+nativo e WASM, tamanho e tempo.
+
+Falta, ainda dentro de `parsers_investigation`:
+
+1. **Medir o uso real.** Os números vêm de frases de 2 a 40 palavras de treebanks. Quem usa
+   a página também digita palavras soltas e trechos curtos.
+2. **Estabilizar as features.** Elas mudaram na última versão, e cada mudança invalida os
+   modelos já distribuídos.
+3. **Fechar a ligação com os `hits`** do esquema 6 em código. Hoje `rank_line` aponta para
+   análises do core, antes da ordenação e deduplicação do navegador.
+4. **Ter testes na CI**, com um modelo mínimo gerado no próprio teste. O workflow atual não
+   menciona a peneira.
 
 ## Fases
 
@@ -227,15 +246,14 @@ Cada fase termina em um critério verificável; se falhar, para ali.
 
 | Fase | Entrega | Critério de aceite |
 |---|---|---|
-| **1. Separar** | *Pronta em `parsers_investigation/sieve/`.* Falta mover a pasta para a raiz | Mesmos resultados depois da mudança de lugar |
+| **1. Separar** | *Pronta em `parsers_investigation/sieve/`.* | Mover para a raiz só depois das condições acima, com os mesmos resultados |
 | **2. Formato e lattice** | *Pronta.* | Cumprido: pesos e avaliação idênticos aos de antes da separação |
 | **3. WASM** | `loadSieve` e `analyzeLineRanked` no Embind | Aumento do `.wasm` de até 60 kB com gzip; diferença nativo–WASM abaixo de 1e-6; `analyzeLine` sem mudança |
 | **4. Pacote e web** | Tipos TypeScript, chave na página, textos em três idiomas | Testes npm e de tipos; sem o modelo, nenhum download a mais; modelo com SHA-256 errado é recusado; todas as leituras alcançáveis |
-| **5. Publicar** | Pacote do modelo e notas de versão | Licença decidida; treino reproduzível a partir dos commits fixados |
+| **5. Publicar** | Pacote do modelo e notas de versão | UDante com licença confirmada; treino reproduzível a partir dos commits fixados |
 
 **Limite de 60 kB:** é uma escolha minha, cerca de um terço do `.wasm` atual; o protótipo
-usou 37 kB. Se passar, a
-hipótese B volta à mesa. Pode ser ajustado antes da fase 3.
+usou 37 kB. Se passar, a hipótese B volta à mesa.
 
 ### Como garantir "sem JSON e sem arquivos"
 
@@ -255,7 +273,7 @@ hipótese B volta à mesa. Pode ser ajustado antes da fase 3.
 | Risco | Tratamento |
 |---|---|
 | O build nativo não acusa erros de 32 bits: o protótipo revelou duas conversões que não compilavam | Compilar `sieve/` com Emscripten na CI desde o início da fase 3 |
-| O modelo aberto erra mais que o local (Perseus-test: 85,5% contra 87,3%; PROIEL: 87,0% contra 93,4%) | O formato aceita qualquer modelo; quem treinar o seu pode carregá-lo |
+| O modelo não pode ser usado comercialmente | Pacote opcional e separado; o formato também aceita o modelo aberto (LLCT e CIRCSE), menos preciso |
 | O modelo foi treinado com um WWDB específico, e mudanças no dicionário mudam os candidatos | Registrar o `datasetId` do treino no manifesto e reavaliar a cada versão do banco; não bloquear a carga |
 | A tabela de pesos ocupa 4 MiB no heap | Aceitar no início; há folga de tempo para uma tabela esparsa, se preciso |
 | Probabilidade lida como certeza | Texto da interface e documentação da API |
@@ -269,9 +287,13 @@ hipótese B volta à mesa. Pode ser ajustado antes da fase 3.
   para carregar e tinha mais que o dobro do tamanho com gzip.
 - **Modelo de arcos no navegador:** 33 MB e cerca de 200 MB de memória.
 
-## Decisão em aberto
+## Decisão sobre o modelo
 
-Publicar pesos derivados de treebanks CC BY-SA 4.0 é uma decisão de licença, não de
-código. As fases 1 a 4 não dependem dela. A temperatura do modelo aberto foi ajustada
-também com Perseus e PROIEL, que não permitem uso comercial; para publicar, convém
-refazer esse único número só com CIRCSE-dev.
+O projeto é aberto e sem fim comercial, então o modelo escolhido é o não comercial. Em três
+ordens de treino, ele superou o aberto em 3,6 a 8,5 pontos em Perseus-train, PROIEL-dev,
+ITTB-dev e UDante-dev, e perdeu de 1,0 a 2,0 em CIRCSE-dev.
+
+O CIRCSE (CC BY-SA 4.0) ficou fora porque essa licença não permite acrescentar a restrição
+não comercial das outras fontes. O UDante tem licenças contraditórias no próprio
+repositório; se não puder ser confirmado, treinar só com PROIEL e ITTB custa 0,6 ponto em
+UDante-test e até 0,3 nos demais.

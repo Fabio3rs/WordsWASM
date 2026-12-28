@@ -57,11 +57,13 @@ análises de origem do WORDS; nenhuma é removida.
 
 ## Resultados
 
-Dois modelos, treinados sem nenhuma frase idêntica às dos conjuntos de
+Três modelos, treinados sem nenhuma frase idêntica às dos conjuntos de
 desenvolvimento e teste:
 
 - **Local:** PROIEL, ITTB, CIRCSE e UDante; 36.747 frases, 350 mil pesos, 701 kB
   (495 kB com gzip).
+- **Não comercial:** PROIEL, ITTB e UDante, todos tratados como CC BY-NC-SA; 670 kB
+  (476 kB com gzip). É o escolhido para distribuir.
 - **Aberto:** LLCT e CIRCSE, ambos CC BY-SA 4.0; 6.048 frases, 128 mil pesos, 261 kB
   (204 kB com gzip).
 
@@ -72,7 +74,8 @@ Conjuntos de teste, usados só depois de todas as escolhas:
 | Só frequência | 66,3% | 61,8% | 66,2% | – | – |
 | Parser manual | 72,7% | 68,2% | 69,9% | – | – |
 | CRF aberto | 87,0% | 85,5% | 87,1% | 84,3% | 85,7% |
-| CRF local | **93,4%** | **87,3%** | **95,3%** | **85,0%** | **90,3%** |
+| CRF não comercial | **93,6%** | 87,0% | **95,4%** | 83,3% | **90,3%** |
+| CRF local | 93,4% | **87,3%** | 95,3% | **85,0%** | **90,3%** |
 
 Peneira com `--keep 0.01` (separa leituras cem vezes menos prováveis que a melhor da
 palavra):
@@ -81,17 +84,20 @@ palavra):
 |---|---:|---:|---:|
 | Leituras por palavra, sem corte | 2,95 | 3,01 | 3,25 |
 | Local: leituras / correta mantida / frases intactas | 1,81 / 99,9% / 99,5% | 2,05 / 99,6% / 97,5% | 1,70 / 100,0% / 99,7% |
+| Não comercial: leituras / correta mantida / frases intactas | 1,85 / 100,0% / 99,7% | 2,09 / 99,7% / 97,8% | 1,74 / 100,0% / 99,9% |
 | Aberto: leituras / correta mantida / frases intactas | 2,31 / 99,7% / 97,6% | 2,48 / 99,9% / 99,4% | 2,40 / 99,9% / 99,2% |
 
 ### Calibração
 
 Sem ajuste, os modelos afirmam mais certeza do que têm: ao indicar cerca de 85%, o
 aberto acertava 70%. `calibrate` divide todos os scores por uma temperatura, escolhida
-pela perda logarítmica em Perseus-train, PROIEL-dev e CIRCSE-dev juntos.
+pela perda logarítmica em Perseus-train, PROIEL-dev e CIRCSE-dev juntos; no modelo não
+comercial, sem CIRCSE-dev.
 
 | | Temperatura | Erro nos conjuntos de ajuste | Erro nos testes |
 |---|---:|---:|---:|
 | Local | 1,45 | 2,8% → 0,8% | 1,0% a 2,5% |
+| Não comercial | 1,50 | 2,8% → 1,1% | 1,0% a 2,8% |
 | Aberto | 1,65 | 4,7% → 1,5% | 1,6% a 3,1% |
 
 O erro é a distância média entre a certeza afirmada e o acerto, em dez faixas. A
