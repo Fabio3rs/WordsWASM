@@ -61,9 +61,20 @@ Custo, medido no build nativo com 930 frases de Perseus-test:
 | `rank_line`: lattice, corte em frases e CRF | 3,9 µs por palavra; 0,22 ms na pior frase |
 | Modelo aberto | 261 kB; 204 kB com gzip |
 | Carga do modelo | 2,3 ms |
-| Para comparação, com gzip: `words_wasm.wasm` / `words-full.wwdb` | 232 kB / 1.258 kB |
+| Para comparação, com gzip: `words_wasm.wasm` / `words-full.wwdb` | 175 kB / 1.258 kB |
 
-Tempos em WASM serão diferentes e só entram depois da fase 3.
+Protótipo em WASM, montado numa cópia do projeto com Emscripten 5.0.6 e as mesmas
+opções do build de produção (Node 22, mesmas 930 frases):
+
+| Medida | Sem a peneira | Com a peneira | Com a peneira em `-Os` |
+|---|---:|---:|---:|
+| `words_wasm.wasm` | 599 kB | 703 kB | 687 kB |
+| `words_wasm.wasm` com gzip | 175 kB | 213 kB (+37 kB) | 207 kB (+32 kB) |
+| Análise e ordenação, por palavra | – | 28 µs | 31 µs |
+
+As 26.392 leituras saíram na mesma ordem e com as mesmas origens do build nativo; a
+maior diferença de probabilidade foi 9e-15. A carga do modelo aberto levou menos de 5 ms.
+O binding do protótipo é mínimo: o definitivo pode ocupar um pouco mais.
 
 ## Hipóteses e crítica
 
@@ -222,7 +233,8 @@ Cada fase termina em um critério verificável; se falhar, para ali.
 | **4. Pacote e web** | Tipos TypeScript, chave na página, textos em três idiomas | Testes npm e de tipos; sem o modelo, nenhum download a mais; modelo com SHA-256 errado é recusado; todas as leituras alcançáveis |
 | **5. Publicar** | Pacote do modelo e notas de versão | Licença decidida; treino reproduzível a partir dos commits fixados |
 
-**Limite de 60 kB:** é uma escolha minha, cerca de 25% do `.wasm` atual. Se passar, a
+**Limite de 60 kB:** é uma escolha minha, cerca de um terço do `.wasm` atual; o protótipo
+usou 37 kB. Se passar, a
 hipótese B volta à mesa. Pode ser ajustado antes da fase 3.
 
 ### Como garantir "sem JSON e sem arquivos"
@@ -242,7 +254,7 @@ hipótese B volta à mesa. Pode ser ajustado antes da fase 3.
 
 | Risco | Tratamento |
 |---|---|
-| O tamanho do `.wasm` não foi medido: o `emcc` local é o 3.1.6, antigo demais para o projeto | Medir na fase 3 com o emsdk da CI, antes de tocar em npm ou web |
+| O build nativo não acusa erros de 32 bits: o protótipo revelou duas conversões que não compilavam | Compilar `sieve/` com Emscripten na CI desde o início da fase 3 |
 | O modelo aberto erra mais que o local (Perseus-test: 85,5% contra 87,3%; PROIEL: 87,0% contra 93,4%) | O formato aceita qualquer modelo; quem treinar o seu pode carregá-lo |
 | O modelo foi treinado com um WWDB específico, e mudanças no dicionário mudam os candidatos | Registrar o `datasetId` do treino no manifesto e reavaliar a cada versão do banco; não bloquear a carga |
 | A tabela de pesos ocupa 4 MiB no heap | Aceitar no início; há folga de tempo para uma tabela esparsa, se preciso |

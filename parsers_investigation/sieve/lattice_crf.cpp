@@ -67,8 +67,9 @@ std::string describe(const Candidate &candidate) {
         "interjection", "tackon",  "prefix",      "suffix",
     };
     const auto &value = candidate.features;
-    auto result =
-        candidate.lemma + " (" + std::string{parts.at(code(candidate.part))};
+    auto result = candidate.lemma + " (" +
+                  std::string{parts.at(static_cast<std::size_t>(
+                      std::to_underlying(candidate.part)))};
     const auto append = [&](const std::string_view name) {
         if (!name.empty()) {
             result += ' ';

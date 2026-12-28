@@ -59,7 +59,8 @@ class Weights final {
   public:
     static constexpr double step{0.05};
 
-    explicit Weights(const std::uint32_t bits) : table_(1ULL << bits) {}
+    explicit Weights(const std::uint32_t bits)
+        : table_(std::size_t{1U} << bits) {}
 
     template <std::floating_point T>
     [[nodiscard]] static Weights quantize(const std::span<const T> trained,

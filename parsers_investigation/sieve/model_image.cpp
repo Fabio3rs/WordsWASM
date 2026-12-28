@@ -25,7 +25,8 @@ constexpr std::uint32_t maximum_temperature{10'000U};
 
 class Reader final {
   public:
-    explicit Reader(const std::span<const std::byte> bytes) noexcept
+    explicit Reader(
+        const std::span<const std::byte> bytes WORDS_LIFETIMEBOUND) noexcept
         : bytes_{bytes} {}
 
     [[nodiscard]] std::optional<std::uint8_t> byte() noexcept {

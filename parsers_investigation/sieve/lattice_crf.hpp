@@ -4,6 +4,7 @@
 #include "morphology_features.hpp"
 
 #include "words/lexer.hpp"
+#include "words/lifetime.hpp"
 #include "words/model.hpp"
 
 #include <cstddef>
@@ -118,7 +119,8 @@ class Model final {
     [[nodiscard]] std::size_t weight_count() const noexcept {
         return data_.weights.size();
     }
-    [[nodiscard]] const std::vector<std::string> &provenance() const noexcept {
+    [[nodiscard]] const std::vector<std::string> &
+    provenance() const noexcept WORDS_LIFETIMEBOUND {
         return data_.provenance;
     }
     [[nodiscard]] double temperature() const noexcept {
