@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -22,6 +23,7 @@
 #include <optional>
 #include <random>
 #include <ranges>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -45,13 +47,19 @@ constexpr std::string_view usage{
                        [--exclude FILE ...] [--grammar-only] [--epochs N]
                        [--limit N] [--arcs OUT]
   parsers_crf calibrate --model FILE --conllu FILE [--conllu FILE ...]
+                       [--network FILE]
+  parsers_crf lattices --out FILE --conllu FILE [--conllu FILE ...]
+                       [--exclude FILE ...] [--fragments SEED] [--window N]
   parsers_crf evaluate --model FILE --conllu FILE [--conllu FILE ...]
                        [--arcs FILE] [--strip-punctuation] [--pipeline] [--by-source] [--limit N]
-                       [--window N]
+                       [--window N] [--network FILE]
   parsers_crf sieve    --model FILE --text 'Latin text' [--keep RATIO]
+                       [--network FILE]
 
 calibrate fits how certain the model claims to be on held-out text and stores
-the result in the model; the readings keep their order.
+the result in the model; the readings keep their order. With --network it
+instead fits how much the CRF and the network count, and stores that in the
+network. lattices writes the examples train_network.py learns from.
 
 common options: --database FILE  --dataset-id ID  --jobs N
   --exclude       drop training sentences that also occur in FILE
@@ -59,6 +67,8 @@ common options: --database FILE  --dataset-id ID  --jobs N
   --limit         deterministic random sample of N sentences
   --arcs          dependency arc model, trained and used on top of the CRF
   --strip-punctuation  read the treebank as unpunctuated text
+  --network       network from train_network.py, used next to the CRF
+  --fragments     write one random piece of 1 to 3 words per sentence instead
   --window        cut the sentences into pieces of N words, as typed queries
   --pipeline      also run dependency-mst with and without the model
   --keep          drop candidates below RATIO x the token's best (0.01)
@@ -70,6 +80,9 @@ struct Options final {
     std::string dataset_id{PARSERS_INVESTIGATION_DATASET_ID};
     std::filesystem::path model;
     std::filesystem::path arcs;
+    std::filesystem::path network;
+    std::filesystem::path out;
+    std::uint32_t fragments{}; // seed; zero: none
     std::vector<std::filesystem::path> treebanks;
     std::vector<std::filesystem::path> excluded;
     std::string text;
@@ -101,7 +114,8 @@ template <typename T>
     }
     options.command = args.front();
     if (options.command != "train" && options.command != "calibrate" &&
-        options.command != "evaluate" && options.command != "sieve") {
+        options.command != "lattices" && options.command != "evaluate" &&
+        options.command != "sieve") {
         throw std::invalid_argument{"unknown command: " + options.command};
     }
     for (std::size_t index = 1U; index < args.size(); ++index) {
@@ -121,6 +135,12 @@ template <typename T>
             options.model = value();
         } else if (name == "--arcs") {
             options.arcs = value();
+        } else if (name == "--network") {
+            options.network = value();
+        } else if (name == "--out") {
+            options.out = value();
+        } else if (name == "--fragments") {
+            options.fragments = parse_number<std::uint32_t>(value());
         } else if (name == "--conllu") {
             options.treebanks.emplace_back(value());
         } else if (name == "--exclude") {
@@ -149,8 +169,10 @@ template <typename T>
             throw std::invalid_argument{"unknown option: " + std::string{name}};
         }
     }
-    if (options.model.empty()) {
-        throw std::invalid_argument{"--model is required"};
+    const bool writes_lattices = options.command == "lattices";
+    if (writes_lattices ? options.out.empty() : options.model.empty()) {
+        throw std::invalid_argument{writes_lattices ? "--out is required"
+                                                    : "--model is required"};
     }
     if (options.command == "sieve" ? options.text.empty()
                                    : options.treebanks.empty()) {
@@ -288,6 +310,86 @@ build_examples(const words::Engine &engine,
         }
     });
     return examples;
+}
+
+[[nodiscard]] std::optional<parsers::neural::Network>
+load_network(const std::filesystem::path &path) {
+    if (path.empty()) {
+        return std::nullopt;
+    }
+    auto network =
+        parsers::neural::Network::from_bytes(parsers::crf::read_bytes(path));
+    if (!network) {
+        throw std::runtime_error{
+            "cannot load network " + path.string() + ": " +
+            std::string{parsers::crf::describe(network.error())}};
+    }
+    return std::move(*network);
+}
+
+// Little-endian arrays: five 64-bit counts (sentences, tokens, candidates,
+// slots per word, fields per candidate); first token of each sentence and first
+// candidate of each token, each with a final total (64-bit); then per token
+// whether it is annotated (8-bit) and its slots (16-bit), and per candidate its
+// fields (8-bit), slots (16-bit) and whether it is right (8-bit).
+void write_lattices(const Options &options, const words::Engine &engine) {
+    static_assert(std::endian::native == std::endian::little);
+    auto gold = load_gold(options);
+    if (options.fragments != 0U) {
+        gold = training_fragments(gold, options.fragments);
+    }
+    if (options.window != 0U) {
+        gold = cut_windows(gold, options.window);
+    }
+    const auto examples = build_examples(engine, gold, options.jobs);
+    std::vector<std::uint64_t> sentences{0U};
+    std::vector<std::uint64_t> tokens{0U};
+    std::vector<std::uint8_t> annotated;
+    std::vector<std::uint16_t> forms;
+    std::vector<std::uint8_t> fields;
+    std::vector<std::uint16_t> lemmas;
+    std::vector<std::uint8_t> right;
+    for (const auto &example : examples) {
+        const auto inputs = parsers::neural::make_inputs(
+            example.sentence, parsers::neural::default_buckets);
+        for (std::size_t token = 0; token < inputs.size(); ++token) {
+            const auto &flags = example.gold[token];
+            annotated.push_back(flags.empty() ? 0U : 1U);
+            std::ranges::copy(inputs[token].form, std::back_inserter(forms));
+            for (std::size_t index = 0; index < inputs[token].candidates.size();
+                 ++index) {
+                const auto &candidate = inputs[token].candidates[index];
+                std::ranges::copy(candidate.fields, std::back_inserter(fields));
+                std::ranges::copy(candidate.lemma, std::back_inserter(lemmas));
+                right.push_back(!flags.empty() && flags[index] ? 1U : 0U);
+            }
+            tokens.push_back(right.size());
+        }
+        sentences.push_back(annotated.size());
+    }
+    std::ofstream output{options.out, std::ios::binary};
+    const auto write = [&](const auto &values) {
+        for (const auto byte : std::as_bytes(std::span{values})) {
+            output.put(std::to_integer<char>(byte));
+        }
+    };
+    write(std::array<std::uint64_t, 5>{
+        examples.size(), annotated.size(), right.size(),
+        parsers::neural::slot_count, parsers::neural::field_count});
+    write(sentences);
+    write(tokens);
+    write(annotated);
+    write(forms);
+    write(fields);
+    write(lemmas);
+    write(right);
+    output.close();
+    if (!output) {
+        throw std::runtime_error{"cannot write " + options.out.string()};
+    }
+    std::cout << std::format("{} sentences, {} words, {} readings -> {}\n",
+                             examples.size(), annotated.size(), right.size(),
+                             options.out.string());
 }
 
 struct Accuracy final {
@@ -592,7 +694,60 @@ void calibrate(const Options &options, const words::Engine &engine) {
         results[neutral].loss(), results[best].loss());
 }
 
+// Fits how much each model counts, with the CRF's own temperature kept.
+void calibrate_mixture(const Options &options, const words::Engine &engine) {
+    const auto model = parsers::crf::load(options.model);
+    const auto network = load_network(options.network);
+    const auto examples =
+        build_examples(engine, load_gold(options), options.jobs);
+    std::vector<std::vector<std::vector<double>>> opinions(examples.size());
+    parallel_for(examples.size(), options.jobs, [&](const std::size_t index) {
+        opinions[index] = network->log_probabilities(examples[index].sentence);
+    });
+    constexpr std::size_t steps{12U}; // 0.1, 0.2 ... 1.2 of each
+    const auto mixture = [](const std::size_t step) {
+        return parsers::neural::Mixture{
+            .morphology =
+                static_cast<std::uint16_t>(100U * (step / steps + 1U)),
+            .network = static_cast<std::uint16_t>(100U * (step % steps + 1U))};
+    };
+    std::vector<Calibration> results(steps * steps);
+    parallel_for(results.size(), options.jobs, [&](const std::size_t step) {
+        for (std::size_t index = 0; index < examples.size(); ++index) {
+            const auto &example = examples[index];
+            parsers::crf::Evidence evidence{
+                .own_weight = mixture(step).morphology / 1000.0,
+                .scores = opinions[index]};
+            for (auto &token : evidence.scores) {
+                for (auto &score : token) {
+                    score *= mixture(step).network / 1000.0;
+                }
+            }
+            const auto posterior = model.infer(example.sentence, &evidence);
+            for (std::size_t token = 0; token < example.gold.size(); ++token) {
+                if (!example.gold[token].empty()) {
+                    results[step].add(posterior.marginals[token],
+                                      example.gold[token]);
+                }
+            }
+        }
+    });
+    const auto best = static_cast<std::size_t>(std::ranges::distance(
+        results.begin(),
+        std::ranges::min_element(results, {}, &Calibration::loss)));
+    auto image = parsers::crf::read_bytes(options.network);
+    parsers::neural::write_mixture(image, mixture(best));
+    parsers::crf::write_bytes(image, options.network);
+    std::cout << std::format("CRF {:.1f}, network {:.1f}: calibration error "
+                             "{:.1f}%, log loss {:.3f}\n",
+                             mixture(best).morphology / 1000.0,
+                             mixture(best).network / 1000.0,
+                             results[best].error(), results[best].loss());
+}
+
 void evaluate(const Options &options, const words::Engine &engine) {
+    const auto network = load_network(options.network);
+    const auto *const opinion = network ? &*network : nullptr;
     const auto model = parsers::crf::load(options.model);
     auto gold = load_gold(options);
     if (options.window != 0U) {
@@ -607,19 +762,23 @@ void evaluate(const Options &options, const words::Engine &engine) {
     std::vector<std::pair<std::string, parsers::LearnedModels>> systems;
     if (options.pipeline) {
         systems.emplace_back("3 parser", parsers::LearnedModels{});
-        systems.emplace_back(
-            "4 parser + crf",
-            parsers::LearnedModels{.morphology = &model, .arcs = nullptr});
+        systems.emplace_back("4 parser + crf",
+                             parsers::LearnedModels{.morphology = &model,
+                                                    .arcs = nullptr,
+                                                    .network = opinion});
     }
     if (arc_model) {
-        systems.emplace_back(
-            "5 parser+crf+arcs",
-            parsers::LearnedModels{.morphology = &model, .arcs = &*arc_model});
+        systems.emplace_back("5 parser+crf+arcs",
+                             parsers::LearnedModels{.morphology = &model,
+                                                    .arcs = &*arc_model,
+                                                    .network = opinion});
     }
     std::vector<Prediction> predictions(gold.size());
     parallel_for(gold.size(), options.jobs, [&](const std::size_t index) {
         auto &prediction = predictions[index];
-        prediction.posterior = model.infer(examples[index].sentence);
+        prediction.posterior =
+            parsers::Rankers{.morphology = model, .network = opinion}.infer(
+                examples[index].sentence);
         for (const auto &[name, models] : systems) {
             const parsers::Experiment experiment{
                 engine, beam_width, {}, false, models};
@@ -651,13 +810,16 @@ void evaluate(const Options &options, const words::Engine &engine) {
 }
 
 void sieve(const Options &options, const words::Engine &engine) {
+    const auto network = load_network(options.network);
     const auto model = parsers::crf::load(options.model);
     auto lattice = parsers::make_readings(engine.database(),
                                           parsers::tokenize(options.text),
                                           engine.analyze_line(options.text));
     parsers::fill_unknown_tokens(lattice);
     const auto sentence = parsers::crf::make_sentence(lattice);
-    const auto probabilities = parsers::line_marginals(model, lattice);
+    const auto probabilities = parsers::line_marginals(
+        {.morphology = model, .network = network ? &*network : nullptr},
+        lattice);
     for (std::size_t token = 0; token < sentence.size(); ++token) {
         const auto &marginals = probabilities[token];
         const auto cutoff = options.keep * std::ranges::max(marginals);
@@ -695,6 +857,10 @@ int main(const int argc, char *const argv[]) try {
     }
     if (options.command == "train") {
         train(options, **engine);
+    } else if (options.command == "lattices") {
+        write_lattices(options, **engine);
+    } else if (options.command == "calibrate" && !options.network.empty()) {
+        calibrate_mixture(options, **engine);
     } else if (options.command == "calibrate") {
         calibrate(options, **engine);
     } else if (options.command == "evaluate") {

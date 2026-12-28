@@ -10,6 +10,7 @@ em [`sieve/`](sieve/); nada foi alterado no core, no WASM, no npm ou na página.
 | Lattice a partir de `analyze_line`, com origens | pronto; idêntico ao anterior em 19.469 frases e 2.343 compostos |
 | Corte em frases e ordenação (`rank_line`) | pronto |
 | Calibração e escolha do modelo | prontas; ver [CRF.md](CRF.md) |
+| Rede neural opcional ao lado do CRF | pronta; ver [CRF.md](CRF.md) |
 | Protótipo em WASM, numa cópia do projeto | medido |
 | Sair de `parsers_investigation`: Embind, TypeScript, página, pacote | espera as condições de [Quando sair daqui](#quando-sair-daqui) |
 
@@ -76,6 +77,17 @@ opções do build de produção (Node 22, mesmas 930 frases):
 
 As 26.392 leituras saíram na mesma ordem e com as mesmas origens do build nativo; a
 maior diferença de probabilidade foi 9e-15. A carga do modelo levou de 5 a 17 ms.
+Com a rede neural de [CRF.md](CRF.md), medida do mesmo jeito:
+
+| Medida | Só CRF | CRF + rede | CRF + rede, com SIMD |
+|---|---:|---:|---:|
+| `words_wasm.wasm` com gzip, sobre o atual | +38 kB | +57 kB | +58 kB |
+| Análise e ordenação, por palavra | 25 µs | 85 µs | 51 µs |
+| Modelos a baixar, com gzip | 517 kB | 719 kB | 719 kB |
+
+O resultado também é igual ao nativo. SIMD (`-msimd128`) ainda não é usado pelo projeto.
+Com a rede, sobram só 2 a 3 kB do limite de 60 kB.
+
 O binding do protótipo é mínimo: o definitivo pode ocupar um pouco mais.
 
 ## Hipóteses e crítica
@@ -255,7 +267,7 @@ Cada fase termina em um critério verificável; se falhar, para ali.
 | **5. Publicar** | Pacote do modelo e notas de versão | UDante com licença confirmada; treino reproduzível a partir dos commits fixados |
 
 **Limite de 60 kB:** é uma escolha minha, cerca de um terço do `.wasm` atual; o protótipo
-usou 38 kB. Se passar, a hipótese B volta à mesa.
+usou 38 kB, ou 57 kB com a rede. Se passar, a hipótese B volta à mesa.
 
 ### Como garantir "sem JSON e sem arquivos"
 
@@ -274,7 +286,7 @@ usou 38 kB. Se passar, a hipótese B volta à mesa.
 
 | Risco | Tratamento |
 |---|---|
-| O build nativo não acusa erros de 32 bits: o protótipo revelou duas conversões que não compilavam | Compilar `sieve/` com Emscripten na CI desde o início da fase 3 |
+| O build nativo não acusa erros de 32 bits: o protótipo revelou duas conversões e um conflito de nomes que não compilavam | Compilar `sieve/` com Emscripten na CI desde o início da fase 3 |
 | O modelo não pode ser usado comercialmente | Pacote opcional e separado; o formato também aceita o modelo aberto (LLCT e CIRCSE), menos preciso |
 | O modelo foi treinado com um WWDB específico, e mudanças no dicionário mudam os candidatos | Registrar o `datasetId` do treino no manifesto e reavaliar a cada versão do banco; não bloquear a carga |
 | A tabela de pesos ocupa 4 MiB no heap | Aceitar no início; há folga de tempo para uma tabela esparsa, se preciso |

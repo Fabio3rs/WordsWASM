@@ -1,10 +1,14 @@
 #include "arc_model.hpp"
 #include "crf_training.hpp"
+#include "sieve/ranking.hpp"
 #include "treebank.hpp"
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -278,6 +282,176 @@ void test_image() {
             "temperature did not only soften the probabilities");
 }
 
+// A tiny network with made-up weights, written in the format of
+// train_network.py.
+[[nodiscard]] std::vector<std::byte> network_image() {
+    constexpr std::uint8_t width{4U};
+    constexpr std::uint8_t heads{2U};
+    constexpr std::uint8_t hidden{6U};
+    constexpr std::uint8_t text{3U};
+    constexpr std::uint8_t buckets{64U};
+    constexpr std::uint8_t reach{2U};
+    constexpr std::uint8_t window{2U};
+    std::vector<std::byte> image;
+    const auto put = [&](const std::uint8_t value) {
+        image.push_back(static_cast<std::byte>(value));
+    };
+    constexpr std::array<std::uint8_t, 12> start{
+        0x57U, 0x57U, 0x4EU, 0x52U, 0x0DU, 0x0AU,
+        0x1AU, 0x0AU, 0xF4U, 0x01U, 0xF4U, 0x01U}; // magic, then 500 and 500
+    std::ranges::for_each(start, put);
+    for (const std::uint8_t value :
+         {std::uint8_t{1U}, std::uint8_t{1U}, width, heads, std::uint8_t{1U},
+          hidden, text, buckets, reach, window, std::uint8_t{0U}}) {
+        put(value);
+    }
+    std::uint32_t state{1U};
+    const auto next = [&] { // in [-100, 100]
+        state = (state * 1103515245U + 12345U) & 0x7FFFFFFFU;
+        return static_cast<int>((state >> 16U) % 201U) - 100;
+    };
+    const auto real = [&](const float value) {
+        const auto bits = std::bit_cast<std::uint32_t>(value);
+        for (std::uint32_t shift = 0U; shift < 32U; shift += 8U) {
+            put(static_cast<std::uint8_t>((bits >> shift) & 0xFFU));
+        }
+    };
+    const auto vector = [&](const std::size_t size) {
+        for (std::size_t index = 0; index < size; ++index) {
+            real(static_cast<float>(next()) / 100.0F);
+        }
+    };
+    const auto matrix = [&](const std::size_t rows, const std::size_t columns) {
+        for (std::size_t row = 0; row < rows; ++row) {
+            real(0.005F);
+            for (std::size_t column = 0; column < columns; ++column) {
+                put(static_cast<std::uint8_t>(next() & 0xFF));
+            }
+        }
+    };
+    const auto linear = [&](const std::size_t inputs,
+                            const std::size_t outputs) {
+        matrix(outputs, inputs);
+        vector(outputs);
+    };
+    matrix(parsers::neural::field_count * parsers::neural::field_values, width);
+    real(0.0F); // the row for unused slots stays zero
+    for (std::size_t column = 0; column < text; ++column) {
+        put(0U);
+    }
+    matrix(buckets - 1UZ, text);
+    matrix(width, text);
+    matrix(width, text);
+    vector(2UZ * width);
+    linear(width, width);
+    linear(width, width);
+    linear(3UZ * width, width);
+    vector(2UZ * width);
+    vector(heads * (2UZ * reach + 1U));
+    vector(2UZ * width);
+    linear(width, 3UZ * width);
+    linear(width, width);
+    vector(2UZ * width);
+    linear(width, hidden);
+    linear(hidden, width);
+    linear(3UZ * width, width);
+    linear(width, 1U);
+    return image;
+}
+
+[[nodiscard]] crf::Sentence network_sentence() {
+    using enum words::GrammaticalCase;
+    return {
+        {.form = "puella",
+         .candidates = {noun("puella", nominative), noun("puella", ablative),
+                        noun("puella", vocative)}},
+        {.form = "in", .candidates = {preposition("in", ablative)}},
+        {.form = "templo",
+         .candidates = {noun("templum", dative), noun("templum", ablative)}},
+        {.form = "constantinopolitanorum",
+         .candidates = {noun("constantinopolitanus", genitive),
+                        noun("x", accusative)}},
+        {.form = "est",
+         .candidates = {verb("sum", words::Mood::indicative),
+                        verb("edo", words::Mood::indicative)}}};
+}
+
+void test_network() {
+    using enum crf::LoadError;
+    using parsers::neural::Network;
+    auto image = network_image();
+    const auto network = Network::from_bytes(image);
+    require(network.has_value(), "network image was rejected");
+    // Computed by train_network.py from the same image.
+    const std::vector<std::vector<double>> expected{
+        {-1.114453, -1.093669, -1.087910},
+        {0.000000},
+        {-0.651165, -0.736969},
+        {-0.651807, -0.736270},
+        {-0.704599, -0.681825}};
+    const auto sentence = network_sentence();
+    const auto actual = network->log_probabilities(sentence);
+    require(actual.size() == expected.size(), "network lost a word");
+    for (std::size_t token = 0; token < expected.size(); ++token) {
+        for (std::size_t index = 0; index < expected[token].size(); ++index) {
+            require(std::abs(actual[token].at(index) - expected[token][index]) <
+                        1.0e-4,
+                    "network differs from its PyTorch definition");
+        }
+    }
+
+    for (std::size_t size = 0; size < image.size(); ++size) {
+        require(!Network::from_bytes(std::span{image}.first(size)),
+                "a truncated network was accepted");
+    }
+    const auto fails = [&](const std::size_t place, const std::uint8_t value,
+                           const crf::LoadError error) {
+        auto damaged = image;
+        damaged.at(place) = static_cast<std::byte>(value);
+        const auto result = Network::from_bytes(damaged);
+        return !result && result.error() == error;
+    };
+    require(fails(0U, 0U, bad_magic) && fails(13U, 9U, unsupported_version) &&
+                fails(15U, 3U, corrupt),
+            "a damaged network was accepted");
+    parsers::neural::write_mixture(image,
+                                   {.morphology = 700U, .network = 300U});
+    const auto mixed = Network::from_bytes(image);
+    require(mixed && mixed->mixture().morphology == 700U &&
+                mixed->mixture().network == 300U,
+            "the mixture was not stored");
+
+    // Longer than any training sentence, and farther than a word can see.
+    crf::Sentence line;
+    for (std::size_t copy = 0; copy < 40U; ++copy) {
+        line.insert(line.end(), sentence.begin(), sentence.end());
+    }
+    const auto before = network->log_probabilities(line);
+    line.back().candidates.pop_back();
+    const auto after = network->log_probabilities(line);
+    require(std::isfinite(before.back().front()) &&
+                before.front() == after.front() &&
+                before[line.size() - 2U] != after[line.size() - 2U],
+            "a word saw beyond its window or not up to it");
+
+    // Together with the CRF, the halves of a compound still stand together.
+    const auto model = crf::train(examples(), {});
+    const parsers::Rankers rankers{.morphology = model, .network = &*network};
+    auto compound = sentence;
+    auto &head = compound[3].candidates[0];
+    head.span_role = crf::SpanRole::compound_head;
+    auto &auxiliary = compound[4].candidates[0];
+    auxiliary.span_role = crf::SpanRole::compound_auxiliary;
+    head.compound_pair = auxiliary.compound_pair = 3U;
+    const auto together = rankers.infer(compound);
+    require(near(together.marginals[3][0], together.marginals[4][0]) &&
+                together.marginals != model.infer(compound).marginals,
+            "the network was ignored or split a compound");
+    const crf::Sentence pair{sentence[0], sentence[1]};
+    require(rankers.infer(pair).marginals == model.infer(pair).marginals,
+            "the network was used with too little context");
+}
+
 void test_compounds() {
     auto head = verb("amo", words::Mood::indicative);
     head.span_role = crf::SpanRole::compound_head;
@@ -468,6 +642,7 @@ int main() try {
     test_case_evidence();
     test_valency();
     test_image();
+    test_network();
     test_compounds();
     test_treebank();
     test_copula();

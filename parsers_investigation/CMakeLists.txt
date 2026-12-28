@@ -60,6 +60,7 @@ add_library(parsers_sieve STATIC
     sieve/lattice_crf.cpp
     sieve/model_image.cpp
     sieve/morphology_features.cpp
+    sieve/neural_ranker.cpp
     sieve/ranking.cpp
     sieve/reading_lattice.cpp
 )

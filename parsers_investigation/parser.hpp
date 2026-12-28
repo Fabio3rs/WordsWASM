@@ -1,5 +1,6 @@
 #pragma once
 
+#include "sieve/neural_ranker.hpp"
 #include "sieve/reading_lattice.hpp"
 
 #include "words/engine.hpp"
@@ -348,6 +349,7 @@ load_corpus(const std::filesystem::path &path);
 struct LearnedModels final {
     const crf::Model *morphology{};
     const arcs::Model *arcs{};
+    const neural::Network *network{}; // counts only next to `morphology`
 };
 
 class Experiment final {

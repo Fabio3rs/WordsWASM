@@ -4531,7 +4531,9 @@ Result Experiment::run(const Fixture &fixture, const Strategy strategy) const {
     }
     if (models_.morphology != nullptr && strategy != Strategy::morphology) {
         auto sentence = crf::make_sentence(lattice);
-        const auto posterior = models_.morphology->infer(sentence);
+        const auto posterior = Rankers{.morphology = *models_.morphology,
+                                       .network = models_.network}
+                                   .infer(sentence);
         if (models_.arcs != nullptr) {
             lattice.arc_scorer = std::make_shared<arcs::Scorer>(
                 *models_.arcs, std::move(sentence), posterior.best);
@@ -5100,8 +5102,9 @@ bool Experiment::self_test(const std::vector<Fixture> &fixtures,
             failure = "line was not cut into its sentences";
             return false;
         }
+        const crf::Model untrained{crf::ModelData{}};
         const auto ranked = rank_line(
-            engine_.database(), crf::Model{crf::ModelData{}}, text, results);
+            engine_.database(), {.morphology = untrained}, text, results);
         if (ranked.size() != lattice.tokens.size() ||
             !ranked[3].readings.empty()) {
             failure = "ranking lost a word or invented a reading";

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lattice_crf.hpp"
+#include "neural_ranker.hpp"
 #include "reading_lattice.hpp"
 
 #include "words/engine.hpp"
@@ -14,6 +15,14 @@
 // Orders the readings of a line by their probability in context. Nothing is
 // removed: what to do with unlikely readings is the caller's decision.
 namespace parsers {
+
+// The CRF alone, or together with a network trained on the same readings.
+struct Rankers final {
+    const crf::Model &morphology;
+    const neural::Network *network{};
+
+    [[nodiscard]] crf::Posterior infer(const crf::Sentence &sentence) const;
+};
 
 struct RankedReading final {
     double probability{};
@@ -35,11 +44,11 @@ sentence_ends(const ReadingLattice &lattice);
 
 // Probability of every reading, sentence by sentence. Every token needs one.
 [[nodiscard]] std::vector<std::vector<double>>
-line_marginals(const crf::Model &model, const ReadingLattice &lattice);
+line_marginals(const Rankers &models, const ReadingLattice &lattice);
 
 // `results` is what analyze_line returned for `text`.
 [[nodiscard]] std::vector<RankedWord>
-rank_line(const words::Database &database, const crf::Model &model,
+rank_line(const words::Database &database, const Rankers &models,
           std::string_view text, std::span<const words::QueryResult> results);
 
 } // namespace parsers

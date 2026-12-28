@@ -152,6 +152,53 @@ dativo por ablativo. Um terço é de classe: advérbio por conjunção (*quam*, 
 adjetivo por nome, particípio por adjetivo. Parte destes é divergência de convenção
 entre o WORDS e os treebanks.
 
+## Rede neural ao lado do CRF
+
+`sieve/neural_ranker.cpp` é uma rede pequena que pontua as mesmas leituras do CRF. Como
+ele, só escolhe entre o que o WORDS oferece: não gera texto, não é modelo de linguagem e
+não usa pesos pré-treinados. Sozinha, acerta o mesmo que o CRF, mas erra em outros
+lugares. Por isso entra como evidência dentro dele, e as duas metades de um composto
+continuam juntas.
+
+Cada leitura é descrita por 17 categorias (classe, caso, tempo, frequência...) e pelos
+pares e trios de letras do lema; cada palavra, pelas leituras e pela forma. Duas camadas
+de atenção olham até 32 palavras para cada lado. São 187 mil pesos de 8 bits.
+
+```sh
+# Exemplos de treino: frases inteiras e, com outra semente, trechos de 1 a 3 palavras.
+$CRF lattices --out build/whole.lat --conllu la_proiel-ud-train.conllu ... --exclude ...
+$CRF lattices --out build/pieces.lat --fragments 1 --conllu ... --exclude ...
+
+# Só este passo usa Python e PyTorch: 16 épocas, cerca de 1 min numa RX 7900 XTX.
+python3.11 train_network.py --train build/whole.lat --fragments build/pieces.lat \
+  --source la_proiel-ud-train.conllu ... --out build/latin.wwnr
+
+# Quanto vale cada modelo, medido fora do treino; grava no arquivo da rede.
+$CRF calibrate --model build/latin.wwcr --network build/latin.wwnr --conllu ...
+$CRF evaluate --model build/latin.wwcr --network build/latin.wwnr --conllu ...
+```
+
+Conjuntos de teste, com o CRF não comercial e uma rede treinada nas mesmas fontes:
+
+| | PROIEL | Perseus | ITTB | CIRCSE | UDante |
+|---|---:|---:|---:|---:|---:|
+| Tokens certos, CRF | 93,1% | 87,2% | 95,6% | 83,2% | 90,4% |
+| Tokens certos, CRF + rede | **94,4%** | **88,2%** | **96,7%** | **84,6%** | **91,4%** |
+| Frase inteira certa, CRF | 61,7% | 44,6% | 64,8% | 34,0% | 34,4% |
+| Frase inteira certa, CRF + rede | **66,7%** | **46,7%** | **71,6%** | **36,0%** | 34,4% |
+| Trecho de 3 palavras, CRF | 90,5% | 84,9% | 92,2% | 80,7% | 87,5% |
+| Trecho de 3 palavras, CRF + rede | 90,9% | 84,7% | 92,6% | 81,3% | 87,6% |
+
+- Outra semente deu o mesmo ganho nos conjuntos de desenvolvimento (diferença de até 0,3).
+- Com uma palavra a rede piorava o CRF, e com duas não ajudava, nas duas sementes. Por isso
+  só é usada a partir de três.
+- As árvores mudam pouco: de −0,5 a +0,2 ponto de UAS. O modelo de arcos foi treinado sobre
+  as escolhas do CRF sozinho.
+- Custo: 209 kB (202 kB com gzip) e 16 µs por palavra no build nativo.
+- O C++ reproduz o PyTorch com diferença de probabilidade de até 1e-6 em 47.675 leituras. O
+  teste automático compara os dois numa rede de pesos inventados.
+- Redes de 0,5 a 1,3 milhão de pesos renderam no máximo 0,4 ponto a mais.
+
 ## Como ler esses números
 
 - O denominador são as palavras cuja leitura correta existe no lattice: 97,4% em

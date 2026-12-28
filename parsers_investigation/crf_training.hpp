@@ -34,6 +34,8 @@ struct TrainingOptions final {
 
 [[nodiscard]] std::vector<std::byte>
 read_bytes(const std::filesystem::path &path);
+void write_bytes(std::span<const std::byte> bytes,
+                 const std::filesystem::path &path);
 [[nodiscard]] Model load(const std::filesystem::path &path);
 void save(const Model &model, const std::filesystem::path &path);
 

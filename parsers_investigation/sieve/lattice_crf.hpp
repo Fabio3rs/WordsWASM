@@ -81,6 +81,13 @@ struct Posterior final {
 // Lemma, part of speech and inflection for people.
 [[nodiscard]] std::string describe(const Candidate &candidate);
 
+// What another model says about the same candidates. The result is proportional
+// to exp(own_weight * CRF score + scores).
+struct Evidence final {
+    double own_weight{1.0};
+    std::vector<std::vector<double>> scores; // per token, per candidate
+};
+
 enum class LoadError : std::uint8_t {
     truncated,
     bad_magic,
@@ -111,7 +118,8 @@ class Model final {
     [[nodiscard]] std::vector<std::byte> to_bytes() const;
 
     // Every token needs at least one candidate.
-    [[nodiscard]] Posterior infer(const Sentence &sentence) const;
+    [[nodiscard]] Posterior infer(const Sentence &sentence,
+                                  const Evidence *evidence = nullptr) const;
     // Unnormalized log score; -infinity when a compound is uncoupled.
     [[nodiscard]] double path_score(const Sentence &sentence,
                                     std::span<const std::size_t> path) const;

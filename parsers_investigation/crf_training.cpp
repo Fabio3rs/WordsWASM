@@ -183,15 +183,20 @@ Model load(const std::filesystem::path &path) {
     return std::move(*model);
 }
 
-void save(const Model &model, const std::filesystem::path &path) {
+void write_bytes(const std::span<const std::byte> bytes,
+                 const std::filesystem::path &path) {
     std::ofstream output{path, std::ios::binary};
-    for (const auto value : model.to_bytes()) {
+    for (const auto value : bytes) {
         output.put(static_cast<char>(value));
     }
     output.close();
     if (!output) {
-        throw std::runtime_error{"cannot write CRF model: " + path.string()};
+        throw std::runtime_error{"cannot write " + path.string()};
     }
+}
+
+void save(const Model &model, const std::filesystem::path &path) {
+    write_bytes(model.to_bytes(), path);
 }
 
 } // namespace parsers::crf

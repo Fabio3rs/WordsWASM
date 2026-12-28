@@ -110,13 +110,24 @@ void Model::set_temperature(const double temperature) {
     data_.temperature = rounded;
 }
 
-Posterior Model::infer(const Sentence &sentence) const {
+Posterior Model::infer(const Sentence &sentence,
+                       const Evidence *const evidence) const {
+    const auto scale =
+        (evidence == nullptr ? 1.0 : evidence->own_weight) / data_.temperature;
     const auto tokens =
         detail::make_views(sentence, data_.function_words, data_.lexical);
-    const auto scores =
-        detail::score_lattice(tokens, [this](const detail::Key key) {
-            return data_.weights[key] / data_.temperature;
-        });
+    auto scores = detail::score_lattice(tokens, [&](const detail::Key key) {
+        return data_.weights[key] * scale;
+    });
+    if (evidence != nullptr) {
+        for (std::size_t token = 0; token < tokens.size(); ++token) {
+            auto &nodes = scores.nodes[token];
+            const auto &extra = evidence->scores.at(token);
+            for (std::size_t index = 0; index < nodes.size(); ++index) {
+                nodes[index] += extra.at(index);
+            }
+        }
+    }
     auto computed = detail::expectations(scores, nullptr, false);
     if (!sentence.empty() && !std::isfinite(computed.log_partition)) {
         throw std::invalid_argument{"CRF lattice has no coupled path"};

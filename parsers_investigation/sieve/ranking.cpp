@@ -7,6 +7,16 @@
 
 namespace parsers {
 
+crf::Posterior Rankers::infer(const crf::Sentence &sentence) const {
+    // With one or two words there is little context to read: on held-out text
+    // the network then makes the CRF slightly worse.
+    if (network == nullptr || sentence.size() < 3U) {
+        return morphology.infer(sentence);
+    }
+    const auto evidence = network->evidence(sentence);
+    return morphology.infer(sentence, &evidence);
+}
+
 std::vector<std::size_t> sentence_ends(const ReadingLattice &lattice) {
     using enum words::BoundaryFlag;
     std::vector<std::size_t> ends;
@@ -29,7 +39,7 @@ std::vector<std::size_t> sentence_ends(const ReadingLattice &lattice) {
     return ends;
 }
 
-std::vector<std::vector<double>> line_marginals(const crf::Model &model,
+std::vector<std::vector<double>> line_marginals(const Rankers &models,
                                                 const ReadingLattice &lattice) {
     const auto line = crf::make_sentence(lattice);
     std::vector<std::vector<double>> result;
@@ -38,7 +48,7 @@ std::vector<std::vector<double>> line_marginals(const crf::Model &model,
     for (const auto end : sentence_ends(lattice)) {
         const auto stop =
             std::next(line.begin(), static_cast<std::ptrdiff_t>(end));
-        std::ranges::move(model.infer(crf::Sentence(begin, stop)).marginals,
+        std::ranges::move(models.infer(crf::Sentence(begin, stop)).marginals,
                           std::back_inserter(result));
         begin = stop;
     }
@@ -46,7 +56,7 @@ std::vector<std::vector<double>> line_marginals(const crf::Model &model,
 }
 
 std::vector<RankedWord>
-rank_line(const words::Database &database, const crf::Model &model,
+rank_line(const words::Database &database, const Rankers &models,
           const std::string_view text,
           const std::span<const words::QueryResult> results) {
     auto lattice = make_readings(database, tokenize(text), results);
@@ -67,7 +77,7 @@ rank_line(const words::Database &database, const crf::Model &model,
         lattice.candidates, std::back_inserter(known),
         [](const std::vector<Candidate> &list) { return !list.empty(); });
     fill_unknown_tokens(lattice);
-    const auto marginals = line_marginals(model, lattice);
+    const auto marginals = line_marginals(models, lattice);
     for (std::size_t token = 0; token < words.size(); ++token) {
         if (!known[token]) {
             continue;
