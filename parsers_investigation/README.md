@@ -42,6 +42,8 @@ Um modelo CRF treinado localmente pode ordenar as análises (`--crf-model`) ou
 listar as leituras plausíveis de cada palavra (`parsers_crf sieve`). Um segundo
 modelo escolhe as dependências (`--arc-model`). O treino, a
 avaliação por treebank e os limites estão em [CRF.md](CRF.md).
+A proposta de levar a peneira ao navegador está em
+[WASM_SIEVE_PLAN.md](WASM_SIEVE_PLAN.md).
 
 Para listar os estados parciais rejeitados antes de construir árvores, use
 `--text '...' --json --include-rejections`. Cada registro contém o prefixo de
