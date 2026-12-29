@@ -10,9 +10,10 @@ const file = (name) => resolve(site, name);
 const {createSieveEngine, readingHits} =
   await import(pathToFileURL(file("sieve-engine.mjs")).href);
 const {splitBlocks} = await import(pathToFileURL(file("blocks.mjs")).href);
+const {database} = JSON.parse(readFileSync(file("assets.json"), "utf8"));
 const moduleOptions = {wasmBinary: readFileSync(file("words_wasm.wasm"))};
 const engine = await createSieveEngine(
-  {databaseBytes: new Uint8Array(readFileSync(file("words.wwdb"))), moduleOptions});
+  {databaseBytes: new Uint8Array(readFileSync(file(database.file))), moduleOptions});
 
 const model = new Uint8Array(readFileSync(file("latin.wwcr")));
 const network = new Uint8Array(readFileSync(file("latin.wwnr")));

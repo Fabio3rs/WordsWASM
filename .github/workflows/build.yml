@@ -12,8 +12,11 @@ permissions:
   contents: read
 
 jobs:
+  # Only v* tags are versions of the code. Every other job needs this one, so a
+  # release of anything else (sieve-model-*) builds and publishes nothing.
   native:
     name: Native engine, Ada oracle and tests
+    if: github.event_name != 'release' || startsWith(github.ref_name, 'v')
     runs-on: ubuntu-24.04
 
     steps:
@@ -642,6 +645,23 @@ jobs:
             --build-dir build/wasm \
             --full-database whitakers-words/poc/compact-db/output/words-poc-dense.wwdb \
             --out-dir release/pages/engine
+
+      # An optional experiment: its failure must not hold back the main page.
+      # Its models come from their own release, checked against pinned hashes.
+      - name: Add the sieve experiment to the site
+        id: sieve
+        if: >-
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        continue-on-error: true
+        run: |
+          source emsdk/emsdk_env.sh
+          parsers_investigation/browser/add-to-site.sh release/pages
+
+      - name: Report a site without the experiment
+        if: steps.sieve.outcome == 'failure'
+        run: |
+          rm -rf release/pages/sieve
+          echo "::warning::The site was published without the sieve experiment"
 
       - name: Configure GitHub Pages
         if: >-

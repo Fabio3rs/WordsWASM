@@ -25,6 +25,8 @@ const translations = Object.freeze({
         "A C++23 rewrite of Whitaker's WORDS for Latin morphological analysis, designed primarily for WebAssembly.",
       dictionaryNote:
         "Interface labels can be translated. Dictionary definitions remain in the original English distributed with Whitaker's WORDS.",
+      experiment:
+        "Experiment: readings ordered by sentence context (in Portuguese)",
       retry: "Try again",
       formAriaLabel: "Analyze Latin text",
       inputLabel: "Latin text",
@@ -195,6 +197,8 @@ const translations = Object.freeze({
         "Uma reescrita em C++23 do WORDS de Whitaker para análise morfológica de latim, projetada principalmente para WebAssembly.",
       dictionaryNote:
         "Os rótulos da interface podem ser traduzidos. As definições do dicionário permanecem no inglês original distribuído com o WORDS de Whitaker.",
+      experiment:
+        "Experimento: leituras ordenadas pelo contexto da frase",
       retry: "Tentar novamente",
       formAriaLabel: "Analisar texto em latim",
       inputLabel: "Texto em latim",
@@ -365,6 +369,8 @@ const translations = Object.freeze({
         "Nova scriptio C++23 operis Whitaker's WORDS ad analysin morphologicam Latinam, praecipue ad WebAssembly destinata.",
       dictionaryNote:
         "Tituli interfaciei vertuntur; definitiones lexici Anglicae manent, sicut in opere Whitaker's WORDS distributae sunt.",
+      experiment:
+        "Experimentum: lectiones secundum contextum ordinatae (Lusitanice)",
       retry: "Iterum conare",
       formAriaLabel: "Textum Latinum examina",
       inputLabel: "Textus Latinus",

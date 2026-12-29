@@ -72,7 +72,7 @@ const kilobytes = (bytes) =>
   `${Math.round(bytes / 1000).toLocaleString("pt-BR")} kB`;
 
 async function download({file, bytes, sha256}) {
-  showStatus(`Baixando ${file} (${kilobytes(bytes)})…`);
+  showStatus(`Baixando ${file.split("/").pop()} (${kilobytes(bytes)})…`);
   const response = await fetch(new URL(file, import.meta.url));
   if (!response.ok) throw new Error(`${file}: HTTP ${response.status}`);
   const data = await response.arrayBuffer();

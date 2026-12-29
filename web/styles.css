@@ -125,6 +125,10 @@ h1 {
   line-height: 1.45;
 }
 
+.dictionary-note a {
+  color: var(--accent);
+}
+
 .loader {
   max-width: 34rem;
   margin: 2rem auto 1rem;

@@ -11,11 +11,17 @@
   <body>
     <main class="page">
       <header class="intro">
-        <p class="eyebrow">Protótipo</p>
+        <p class="eyebrow">Experimento</p>
         <h1>WordsWASM</h1>
         <p class="lede">
           As leituras do WORDS, ordenadas pelo contexto da frase. Nenhuma é
           removida, e a primeira pode estar errada.
+        </p>
+        <p class="dictionary-note">
+          Este é um protótipo e pode mudar ou sair do ar. Nos textos de teste, a
+          leitura certa ficou em primeiro lugar em 85% a 97% das palavras, e em
+          77% a 86% das palavras soltas, sem contar aquelas para as quais o
+          WORDS não tem a leitura certa.
         </p>
         <p class="dictionary-note">
           Os significados vêm do dicionário original, em inglês. Tudo roda no
@@ -69,6 +75,29 @@
 
       <section id="results" class="results"></section>
     </main>
+
+    <footer class="footer">
+      <a href="../">Página principal</a>
+      <a
+        href="https://github.com/Fabio3rs/WordsWASM/issues/new?title=Peneira%3A%20leitura%20errada&amp;body=Frase%3A%20%0APalavra%3A%20%0APrimeira%20leitura%20mostrada%3A%20%0ALeitura%20correta%3A%20"
+        rel="noreferrer"
+      >Relatar uma leitura errada</a>
+      <a
+        href="https://github.com/Fabio3rs/WordsWASM/tree/master/parsers_investigation/browser"
+        rel="noreferrer"
+      >Código-fonte</a>
+      <p class="credits">
+        Modelos sob
+        <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/deed.pt-br" rel="noreferrer">CC BY-NC-SA 4.0</a>,
+        sem uso comercial, treinados com os treebanks
+        <a href="https://github.com/UniversalDependencies/UD_Latin-PROIEL" rel="noreferrer">PROIEL</a>,
+        <a href="https://github.com/UniversalDependencies/UD_Latin-ITTB" rel="noreferrer">ITTB</a> e
+        <a href="https://github.com/UniversalDependencies/UD_Latin-UDante" rel="noreferrer">UDante</a>
+        e ajustados com o
+        <a href="https://github.com/UniversalDependencies/UD_Latin-Perseus" rel="noreferrer">Perseus</a>.
+        <a href="https://github.com/Fabio3rs/WordsWASM/releases/tag/sieve-model-v0.1" rel="noreferrer">Créditos completos</a>.
+      </p>
+    </footer>
     <script type="module" src="./app.mjs"></script>
   </body>
 </html>

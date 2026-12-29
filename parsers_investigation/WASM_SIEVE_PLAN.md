@@ -269,7 +269,7 @@ Cada fase termina em um critério verificável; se falhar, para ali.
 | **2. Formato e lattice** | *Pronta.* | Cumprido: pesos e avaliação idênticos aos de antes da separação |
 | **3. WASM** | `loadSieve` e `analyzeLineRanked` no Embind | Aumento do `.wasm` de até 60 kB com gzip; diferença nativo–WASM abaixo de 1e-6; `analyzeLine` sem mudança |
 | **4. Pacote e web** | Tipos TypeScript, chave na página, textos em três idiomas | Testes npm e de tipos; sem o modelo, nenhum download a mais; modelo com SHA-256 errado é recusado; todas as leituras alcançáveis |
-| **5. Publicar** | Pacote do modelo e notas de versão | UDante com licença confirmada; treino reproduzível a partir dos commits fixados |
+| **5. Publicar** | Pacote do modelo e notas de versão | Licença do UDante declarada na Release; treino reproduzível a partir dos commits fixados |
 
 **Limite de 60 kB:** é uma escolha minha, cerca de um terço do `.wasm` atual; o protótipo
 usou 38 kB, ou 57 kB com a rede. A página ligada aos `hits` usa 61 kB, por carregar também
@@ -316,5 +316,13 @@ ITTB-dev e UDante-dev, e perdeu de 1,0 a 2,0 em CIRCSE-dev.
 
 O CIRCSE (CC BY-SA 4.0) ficou fora porque essa licença não permite acrescentar a restrição
 não comercial das outras fontes. O UDante tem licenças contraditórias no próprio
-repositório; se não puder ser confirmado, treinar só com PROIEL e ITTB custa 0,6 ponto em
-UDante-test e até 0,3 nos demais.
+repositório: o modelo segue a do README, CC BY-NC-SA 3.0, e a Release declara isso. Se os
+autores pedirem, treinar só com PROIEL e ITTB custa 0,6 ponto em UDante-test e até 0,3 nos
+demais.
+
+## Experimento público
+
+Antes das condições de [Quando sair daqui](#quando-sair-daqui), o protótipo pode ser
+publicado como experimento opcional em `/WordsWASM/sieve/`, sem fazer parte do produto nem
+do npm. Ele também ajuda a reunir consultas de pessoas, que ainda faltam. A publicação está
+descrita em [browser/README.md](browser/README.md#publicação).
