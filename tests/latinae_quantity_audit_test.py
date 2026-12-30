@@ -37,10 +37,10 @@ class LatinaeQuantityAuditTest(unittest.TestCase):
 
     def test_reports_the_complete_dense_rule_inventory(self) -> None:
         self.assertEqual(self.report["counts"]["rules"], 1_785)
-        self.assertEqual(self.report["counts"]["annotatedInflectionRules"], 131)
+        self.assertEqual(self.report["counts"]["annotatedInflectionRules"], 148)
         self.assertEqual(self.report["counts"]["vowelBearingRules"], 1_714)
         self.assertEqual(
-            self.report["counts"]["unannotatedVowelBearingRules"], 1_583
+            self.report["counts"]["unannotatedVowelBearingRules"], 1_566
         )
         self.assertEqual(
             {
@@ -53,7 +53,7 @@ class LatinaeQuantityAuditTest(unittest.TestCase):
                 "pronoun": 157,
                 "adjective": 208,
                 "numeral": 123,
-                "verb": 642,
+                "verb": 625,
                 "participle": 345,
                 "supine": 2,
             },

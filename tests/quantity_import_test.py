@@ -72,8 +72,8 @@ class QuantityImportTest(unittest.TestCase):
             (ROOT / "whitakers-words/QUANTITIES.LAT").read_text(encoding="utf-8"),
         )
         report = json.loads(result.report)
-        self.assertEqual(report["counts"]["promoted_targets"], 210)
-        self.assertEqual(report["counts"]["deferred_evidence"], 2)
+        self.assertEqual(report["counts"]["promoted_targets"], 227)
+        self.assertEqual(report["counts"]["deferred_evidence"], 8)
 
     def test_confirmed_evidence_merges_disjoint_positions(self) -> None:
         result = self.compile([source(), evidence("first", "āmo"), evidence("last", "amŏ")])

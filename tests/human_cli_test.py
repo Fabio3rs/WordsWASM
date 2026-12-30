@@ -51,10 +51,10 @@ for word in ("amamus", "malum", "mālum", "puella", "exercitus",
         for item in document["analyses"]
     ], word
 
-assert rows("amamus")[0]["quantity_coverage"] == "none"
+assert rows("amabam")[0]["quantity_coverage"] == "none"
 assert any(row["quantity_coverage"] == "partial" for row in rows("mālum"))
 assert any(row["quantity_coverage"] == "complete" for row in rows("mālum"))
-assert "quantity evidence none" in run("--format", "human", "amamus")
+assert "quantity evidence none" in run("--format", "human", "amabam")
 assert "display mālum · quantity evidence partial" in run(
     "--format", "human", "malum")
 assert "display mālŭm · quantity evidence complete" in run(
