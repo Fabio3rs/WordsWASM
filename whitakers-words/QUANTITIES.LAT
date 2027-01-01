@@ -156,10 +156,28 @@ INFLECTION 797 1 0
 INFLECTION 798 1 0
 -- 1 declension acc singular ending -ăm; evidence: grammar-declension-rule-800-am
 INFLECTION 800 1 0
+-- 2 conjugation present active indicative 1 singular ending -ĕo; evidence: grammar-conjugation-rule-889-eo
+INFLECTION 889 1 0
 -- 2 declension abl singular ending -ō; evidence: grammar-declension-rule-938-o
 INFLECTION 938 1 1
 -- 2 declension dat singular ending -ō; evidence: grammar-declension-rule-939-o
 INFLECTION 939 1 1
+-- 4 conjugation present active indicative 2 plural ending -ītĭs; evidence: grammar-conjugation-rule-1276-itis
+INFLECTION 1276 5 1
+-- 4 conjugation present active indicative 1 plural ending -īmŭs; evidence: grammar-conjugation-rule-1277-imus
+INFLECTION 1277 5 1
+-- 3 conjugation present active indicative 2 plural ending -ĭtĭs; evidence: grammar-conjugation-rule-1292-itis
+INFLECTION 1292 5 0
+-- 3 conjugation present active indicative 1 plural ending -ĭmŭs; evidence: grammar-conjugation-rule-1293-imus
+INFLECTION 1293 5 0
+-- 2 conjugation present active indicative 2 plural ending -ētĭs; evidence: grammar-conjugation-rule-1298-etis
+INFLECTION 1298 5 1
+-- 2 conjugation present active indicative 1 plural ending -ēmŭs; evidence: grammar-conjugation-rule-1299-emus
+INFLECTION 1299 5 1
+-- 1 conjugation present active indicative 2 plural ending -ātĭs; evidence: grammar-conjugation-rule-1311-atis
+INFLECTION 1311 5 1
+-- 1 conjugation present active indicative 1 plural ending -āmŭs; evidence: grammar-conjugation-rule-1312-amus
+INFLECTION 1312 5 1
 -- 5 declension abl plural ending -ēbŭs; evidence: grammar-declension-rule-1321-ebus
 INFLECTION 1321 5 1
 -- 5 declension dat plural ending -ēbŭs; evidence: grammar-declension-rule-1322-ebus
@@ -178,6 +196,14 @@ INFLECTION 1327 5 0
 INFLECTION 1328 5 0
 -- participial nominative masculine singular ending -ŭs; evidence: grammar-declension-rule-1445-participle-us
 INFLECTION 1445 1 0
+-- 4 conjugation present active indicative 2 singular ending -īs; evidence: grammar-conjugation-rule-1461-is
+INFLECTION 1461 1 1
+-- 3 conjugation present active indicative 2 singular ending -ĭs; evidence: grammar-conjugation-rule-1465-is
+INFLECTION 1465 1 0
+-- 2 conjugation present active indicative 2 singular ending -ēs; evidence: grammar-conjugation-rule-1466-es
+INFLECTION 1466 1 1
+-- 1 conjugation present active indicative 2 singular ending -ās; evidence: grammar-conjugation-rule-1468-as
+INFLECTION 1468 1 1
 -- 5 declension acc plural ending -ēs; evidence: grammar-declension-rule-1502-es
 INFLECTION 1502 1 1
 -- 5 declension voc plural ending -ēs; evidence: grammar-declension-rule-1503-es
@@ -248,6 +274,14 @@ INFLECTION 1552 1 1
 INFLECTION 1553 1 1
 -- 1 declension dat plural ending -īs; evidence: grammar-declension-rule-1554-is
 INFLECTION 1554 1 1
+-- 4 conjugation present active indicative 3 singular ending -ĭt; evidence: grammar-conjugation-rule-1669-it
+INFLECTION 1669 1 0
+-- 3 conjugation present active indicative 3 singular ending -ĭt; evidence: grammar-conjugation-rule-1673-it
+INFLECTION 1673 1 0
+-- 2 conjugation present active indicative 3 singular ending -ĕt; evidence: grammar-conjugation-rule-1674-et
+INFLECTION 1674 1 0
+-- 1 conjugation present active indicative 3 singular ending -ăt; evidence: grammar-conjugation-rule-1677-at
+INFLECTION 1677 1 0
 -- 4 declension dat singular ending -ū; evidence: grammar-declension-rule-1685-u
 INFLECTION 1685 1 1
 -- 4 declension voc singular ending -ū; evidence: grammar-declension-rule-1687-u
