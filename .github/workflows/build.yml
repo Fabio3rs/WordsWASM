@@ -255,12 +255,26 @@ jobs:
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-ninja
 
-      - name: Install macOS LLVM 19
-        if: matrix.platform == 'macos'
+      - name: Install LLVM 19 on macOS Intel
+        if: matrix.platform == 'macos' && matrix.arch == 'x86_64'
+        id: llvm
+        uses: Fabio3rs/llvmup@f7ddff1637aea06db390c08704db7126c6fa5689 # v0.10.0
+        with:
+          version: '19.1.7'
+          install-mode: auto
+          profile: full
+          source-profile: custom
+          source-components: clang,llvm-ar,llvm-ranlib,llvm-strip
+          verify: strict
+          github-token: ${{ github.token }}
+
+      - name: Install LLVM 19 on macOS arm64
+        if: matrix.platform == 'macos' && matrix.arch == 'arm64'
+        id: brew
         run: |
           brew install llvm@19 ninja
           llvm_prefix="$(brew --prefix llvm@19)"
-          echo "LLVM_PREFIX=${llvm_prefix}" >> "${GITHUB_ENV}"
+          echo "prefix=${llvm_prefix}" >> "${GITHUB_OUTPUT}"
           echo "${llvm_prefix}/bin" >> "${GITHUB_PATH}"
 
       - name: Configure and build Linux CLI
@@ -315,6 +329,8 @@ jobs:
 
       - name: Configure and build macOS CLI
         if: matrix.platform == 'macos'
+        env:
+          LLVM_PREFIX: ${{ steps.llvm.outputs.toolchain-path || steps.brew.outputs.prefix }}
         run: |
           cli_version=development
           if [ "${GITHUB_REF_TYPE}" = tag ]; then
